@@ -24,6 +24,7 @@ import {
     consumeBatch,
     addBatch,
 } from './inventoryService';
+import { logAuditEvent, getCurrentActor } from './auditService';
 
 const PRODUCTIONS = 'productions';
 const PROD_INVOICES = 'production_invoices';
@@ -442,6 +443,17 @@ export const startProduction = async ({
     };
 
     const docRef = await addDoc(collection(db, PRODUCTIONS), productionData);
+    await logAuditEvent({
+        action: 'production_started',
+        category: 'production',
+        module: 'production',
+        entity_type: 'production',
+        entity_id: docRef.id,
+        entity_label: productionNumber,
+        new_status: 'in_progress',
+        status_changed: true,
+        details: `Started production ${productionNumber} for ${item_name} (${production_quantity} ${item_unit || 'kg'})`,
+    });
     return { id: docRef.id, production_number: productionNumber, ...productionData };
 };
 
@@ -635,6 +647,7 @@ export const completeProduction = async (productionId, { actual_output, complete
     const invoiceRef = await addDoc(collection(db, PROD_INVOICES), invoiceData);
 
     // ── Update production record ──
+    const actor = getCurrentActor();
     await updateDoc(prodRef, {
         status: 'completed',
         actual_output: actualOutput,
@@ -643,9 +656,23 @@ export const completeProduction = async (productionId, { actual_output, complete
         cost_per_unit: actualOutput > 0 ? Number((totalIngredientCost / actualOutput).toFixed(2)) : 0,
         invoice_id: invoiceRef.id,
         invoice_number: invoiceNumber,
+        status_changed_by: actor,
         completed_at: serverTimestamp(),
         completed_by: completed_by || '',
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'production_status_changed',
+        category: 'production',
+        module: 'production',
+        entity_type: 'production',
+        entity_id: productionId,
+        entity_label: production.production_number || productionId,
+        old_status: production.status,
+        new_status: 'completed',
+        status_changed: true,
+        details: `Completed production ${production.production_number} (${production.item_name}, output: ${actualOutput})`,
     });
 
     return {
@@ -674,11 +701,26 @@ export const cancelProduction = async (productionId, reason) => {
         await restoreIngredients(production.ingredients);
     }
 
+    const actor = getCurrentActor();
     await updateDoc(prodRef, {
         status: 'cancelled',
         cancel_reason: reason || '',
+        status_changed_by: actor,
         cancelled_at: serverTimestamp(),
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'production_status_changed',
+        category: 'production',
+        module: 'production',
+        entity_type: 'production',
+        entity_id: productionId,
+        entity_label: production.production_number || productionId,
+        old_status: production.status,
+        new_status: 'cancelled',
+        status_changed: true,
+        details: `Cancelled production ${production.production_number || productionId}${reason ? ` — Reason: ${reason}` : ''}`,
     });
 };
 

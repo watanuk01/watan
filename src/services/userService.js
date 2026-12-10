@@ -26,6 +26,7 @@ import {
     serverTimestamp,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { logAuditEvent } from './auditService';
 
 // Firebase config for secondary app instance
 const firebaseConfig = {
@@ -77,6 +78,19 @@ export const createUser = async (userData) => {
 
         await setDoc(userDocRef, profileData);
 
+        await logAuditEvent({
+            action: 'user_created',
+            category: 'user_management',
+            module: 'users',
+            entity_type: 'user',
+            entity_id: uid,
+            entity_label: `${name} (${email})`,
+            new_status: 'active',
+            status_changed: true,
+            details: `Created user ${name} with role "${getRoleLabel(role)}"`,
+            metadata: { role, email, restaurant_name: restaurant_name || '' },
+        });
+
         return { uid, ...profileData };
     } finally {
         // Clean up secondary app
@@ -100,6 +114,7 @@ export const getAllUsers = async () => {
         // Convert Firestore timestamps to JS dates
         created_at: doc.data().created_at?.toDate?.() || null,
         updated_at: doc.data().updated_at?.toDate?.() || null,
+        last_login_at: doc.data().last_login_at?.toDate?.() || null,
     }));
 };
 
@@ -122,6 +137,9 @@ export const getUserById = async (uid) => {
  */
 export const updateUser = async (uid, updates) => {
     const userRef = doc(db, 'users', uid);
+    const prevSnap = await getDoc(userRef);
+    const prevData = prevSnap.exists() ? prevSnap.data() : {};
+
     const updateData = {
         ...updates,
         updated_at: serverTimestamp(),
@@ -133,6 +151,33 @@ export const updateUser = async (uid, updates) => {
     });
 
     await updateDoc(userRef, updateData);
+
+    const statusChanged = updates.status && updates.status !== prevData.status;
+    const roleChanged = updates.role && updates.role !== prevData.role;
+    const targetName = updates.name || prevData.name || prevData.email || uid;
+
+    await logAuditEvent({
+        action: statusChanged ? 'user_status_changed' : (roleChanged ? 'user_role_changed' : 'user_updated'),
+        category: 'user_management',
+        module: 'users',
+        entity_type: 'user',
+        entity_id: uid,
+        entity_label: targetName,
+        old_status: statusChanged ? (prevData.status || 'active') : null,
+        new_status: statusChanged ? updates.status : null,
+        status_changed: Boolean(statusChanged),
+        details: roleChanged
+            ? `Changed role for ${targetName} from "${getRoleLabel(prevData.role)}" to "${getRoleLabel(updates.role)}"`
+            : statusChanged
+                ? `Changed status for ${targetName} from "${prevData.status || 'active'}" to "${updates.status}"`
+                : `Updated profile details for ${targetName}`,
+        metadata: {
+            updated_fields: Object.keys(updates),
+            previous_role: prevData.role || null,
+            new_role: updates.role || prevData.role || null,
+        },
+    });
+
     return { id: uid, ...updateData };
 };
 
@@ -143,9 +188,51 @@ export const updateUser = async (uid, updates) => {
  */
 export const disableUser = async (uid) => {
     const userRef = doc(db, 'users', uid);
+    const prevSnap = await getDoc(userRef);
+    const prevData = prevSnap.exists() ? prevSnap.data() : {};
+
     await updateDoc(userRef, {
         status: 'disabled',
+        status_changed_at: serverTimestamp(),
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'user_disabled',
+        category: 'user_management',
+        module: 'users',
+        entity_type: 'user',
+        entity_id: uid,
+        entity_label: prevData.name || prevData.email || uid,
+        old_status: prevData.status || 'active',
+        new_status: 'disabled',
+        status_changed: true,
+        details: `Disabled user account ${prevData.name || prevData.email || uid}`,
+    });
+};
+
+export const enableUser = async (uid) => {
+    const userRef = doc(db, 'users', uid);
+    const prevSnap = await getDoc(userRef);
+    const prevData = prevSnap.exists() ? prevSnap.data() : {};
+
+    await updateDoc(userRef, {
+        status: 'active',
+        status_changed_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'user_enabled',
+        category: 'user_management',
+        module: 'users',
+        entity_type: 'user',
+        entity_id: uid,
+        entity_label: prevData.name || prevData.email || uid,
+        old_status: prevData.status || 'disabled',
+        new_status: 'active',
+        status_changed: true,
+        details: `Enabled user account ${prevData.name || prevData.email || uid}`,
     });
 };
 
@@ -154,7 +241,24 @@ export const disableUser = async (uid) => {
  * Note: Auth account remains (requires Admin SDK to delete)
  */
 export const deleteUserDoc = async (uid) => {
-    await deleteDoc(doc(db, 'users', uid));
+    const userRef = doc(db, 'users', uid);
+    const prevSnap = await getDoc(userRef);
+    const prevData = prevSnap.exists() ? prevSnap.data() : {};
+
+    await deleteDoc(userRef);
+
+    await logAuditEvent({
+        action: 'user_deleted',
+        category: 'user_management',
+        module: 'users',
+        entity_type: 'user',
+        entity_id: uid,
+        entity_label: prevData.name || prevData.email || uid,
+        old_status: prevData.status || 'active',
+        new_status: 'deleted',
+        status_changed: true,
+        details: `Deleted user profile ${prevData.name || prevData.email || uid} (${prevData.role || 'unknown'})`,
+    });
 };
 
 /**
@@ -177,7 +281,8 @@ export const getUsersByRole = async (role) => {
  * Role labels for display
  */
 export const ROLE_OPTIONS = [
-    { value: 'admin', label: 'Super Admin' },
+    { value: 'super_admin', label: 'Super Admin' },
+    { value: 'admin', label: 'Admin' },
     { value: 'ck_staff', label: 'Central Kitchen Staff' },
     { value: 'chef', label: 'Chef' },
     { value: 'butcher', label: 'Butcher' },
@@ -212,9 +317,23 @@ export const resetUserPassword = async (uid, email, currentPassword, newPassword
 
         // 4. Update the password stored in Firestore so admins can continue to see it
         const userRef = doc(db, 'users', uid);
+        const snap = await getDoc(userRef);
+        const targetData = snap.exists() ? snap.data() : {};
+
         await updateDoc(userRef, {
             password: newPassword,
+            password_updated_at: serverTimestamp(),
             updated_at: serverTimestamp(),
+        });
+
+        await logAuditEvent({
+            action: 'password_updated',
+            category: 'security',
+            module: 'access_control',
+            entity_type: 'user',
+            entity_id: uid,
+            entity_label: targetData.name || email,
+            details: `Password updated for ${targetData.name || email} (${email})`,
         });
 
     } finally {

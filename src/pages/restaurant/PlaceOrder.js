@@ -38,7 +38,7 @@ const PlaceOrder = () => {
         catch { return ''; }
     });
     const [submitting, setSubmitting] = useState(false);
-    const isAdmin = userProfile?.role === 'admin' || userProfile?.role === 'central_kitchen' || !userProfile?.restaurant_name;
+    const isAdmin = userProfile?.role === 'super_admin' || userProfile?.role === 'admin' || userProfile?.role === 'central_kitchen' || !userProfile?.restaurant_name;
     const [selectedRestaurant, setSelectedRestaurant] = useState('');
     const [restaurantUsers, setRestaurantUsers] = useState([]);
 

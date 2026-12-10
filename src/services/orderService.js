@@ -25,6 +25,7 @@ import { db } from '../firebase';
 import { deductStockFIFO, adjustStock } from './inventoryService';
 import { generateOrderInvoice, getInvoiceById, updateInvoice } from './invoiceService';
 import { addStockFromDelivery } from './restaurantInventoryService';
+import { logAuditEvent, getCurrentActor } from './auditService';
 
 // ─── COLLECTION ───
 const ORDERS = 'orders';
@@ -160,6 +161,18 @@ export const createOrder = async (orderData) => {
     };
 
     const docRef = await addDoc(collection(db, ORDERS), order);
+    await logAuditEvent({
+        action: 'order_created',
+        category: 'orders',
+        module: 'orders',
+        entity_type: 'order',
+        entity_id: docRef.id,
+        entity_label: orderNumber,
+        new_status: 'pending',
+        status_changed: true,
+        details: `Order ${orderNumber} created for ${resolvedRestaurantName} (${processedItems.length} items, £${order.total.toFixed(2)})`,
+        metadata: { restaurant_id, restaurant_name: resolvedRestaurantName, total: order.total },
+    });
     return { id: docRef.id, ...order };
 };
 
@@ -445,6 +458,7 @@ export const markReadyForPickup = async (orderId) => {
     const invoice = await generateOrderInvoice(orderId);
 
     // Update order
+    const actor = getCurrentActor();
     const orderRef = doc(db, ORDERS, orderId);
     await updateDoc(orderRef, {
         status: 'ready_for_pickup',
@@ -452,8 +466,23 @@ export const markReadyForPickup = async (orderId) => {
         dispatch_qr_items: dispatchQrItems,
         invoice_number: invoice.invoice_number,
         invoice_id: invoice.id,
+        status_changed_by: actor,
         ready_at: serverTimestamp(),
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'order_status_changed',
+        category: 'orders',
+        module: 'orders',
+        entity_type: 'order',
+        entity_id: orderId,
+        entity_label: order.order_number || orderId,
+        old_status: order.status,
+        new_status: 'ready_for_pickup',
+        status_changed: true,
+        details: `Marked ${order.order_number || orderId} (${order.restaurant_name}) ready for pickup; invoice ${invoice.invoice_number} generated`,
+        metadata: { restaurant_name: order.restaurant_name, invoice_number: invoice.invoice_number },
     });
 
     return { invoiceNumber: invoice.invoice_number, batchAllocations, dispatchQrItems };
@@ -485,13 +514,29 @@ export const assignDeliveryPartner = async (orderId, partnerId, partnerName) => 
         throw new Error('Order is not ready for pickup');
     }
 
+    const actor = getCurrentActor();
     const orderRef = doc(db, ORDERS, orderId);
     await updateDoc(orderRef, {
         status: 'assigned',
         delivery_partner_id: partnerId,
         delivery_partner_name: partnerName,
+        status_changed_by: actor,
         assigned_at: serverTimestamp(),
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'order_status_changed',
+        category: 'deliveries',
+        module: 'deliveries',
+        entity_type: 'order',
+        entity_id: orderId,
+        entity_label: order.order_number || orderId,
+        old_status: order.status,
+        new_status: 'assigned',
+        status_changed: true,
+        details: `Order ${order.order_number || orderId} claimed by delivery partner ${partnerName}`,
+        metadata: { delivery_partner_id: partnerId, delivery_partner_name: partnerName },
     });
 };
 
@@ -504,14 +549,30 @@ export const adminAssignDeliveryPartner = async (orderId, partnerId, partnerName
         throw new Error('Order is not ready for pickup');
     }
 
+    const actor = getCurrentActor();
     const orderRef = doc(db, ORDERS, orderId);
     await updateDoc(orderRef, {
         status: 'assigned',
         delivery_partner_id: partnerId,
         delivery_partner_name: partnerName,
+        status_changed_by: actor,
         assigned_at: serverTimestamp(),
         admin_assigned: true,
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'order_status_changed',
+        category: 'deliveries',
+        module: 'deliveries',
+        entity_type: 'order',
+        entity_id: orderId,
+        entity_label: order.order_number || orderId,
+        old_status: order.status,
+        new_status: 'assigned',
+        status_changed: true,
+        details: `Assigned delivery partner ${partnerName} to ${order.order_number || orderId}`,
+        metadata: { delivery_partner_id: partnerId, delivery_partner_name: partnerName },
     });
 };
 
@@ -617,6 +678,7 @@ export const pickupOrder = async (orderId, { verifiedItems, missingItems }) => {
         };
     });
 
+    const actor = getCurrentActor();
     const orderRef = doc(db, ORDERS, orderId);
     await updateDoc(orderRef, {
         status: 'out_for_delivery',
@@ -629,9 +691,23 @@ export const pickupOrder = async (orderId, { verifiedItems, missingItems }) => {
         missing_items: missingItems || [],
         batch_allocations: updatedAllocations,
         dispatch_qr_items: updatedDispatchQrItems,
+        status_changed_by: actor,
         picked_up_at: serverTimestamp(),
         dispatched_at: serverTimestamp(),
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'order_status_changed',
+        category: 'deliveries',
+        module: 'deliveries',
+        entity_type: 'order',
+        entity_id: orderId,
+        entity_label: order.order_number || orderId,
+        old_status: order.status,
+        new_status: 'out_for_delivery',
+        status_changed: true,
+        details: `Order ${order.order_number || orderId} picked up and out for delivery${missingItems?.length ? ` (${missingItems.length} discrepancies)` : ''}`,
     });
 
     // Sync every invoice (including grocery/meat split invoices) to the actual
@@ -677,14 +753,29 @@ export const completeDelivery = async (orderId, { managerName, signature, notes 
         throw new Error('Order is not out for delivery');
     }
 
+    const actor = getCurrentActor();
     const orderRef = doc(db, ORDERS, orderId);
     await updateDoc(orderRef, {
         status: 'delivered',
         delivery_manager_name: managerName || '',
         delivery_signature: signature || null,
         delivery_notes: notes || '',
+        status_changed_by: actor,
         delivered_at: serverTimestamp(),
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'order_status_changed',
+        category: 'deliveries',
+        module: 'deliveries',
+        entity_type: 'order',
+        entity_id: orderId,
+        entity_label: order.order_number || orderId,
+        old_status: order.status,
+        new_status: 'delivered',
+        status_changed: true,
+        details: `Delivered ${order.order_number || orderId} to ${order.restaurant_name || 'restaurant'} (received by ${managerName || 'manager'})`,
     });
 
     // ── Auto-transfer stock to restaurant inventory ──
@@ -712,12 +803,27 @@ export const cancelOrder = async (orderId, reason = '') => {
         throw new Error('Only pending orders can be cancelled');
     }
 
+    const actor = getCurrentActor();
     const orderRef = doc(db, ORDERS, orderId);
     await updateDoc(orderRef, {
         status: 'cancelled',
         cancel_reason: reason,
+        status_changed_by: actor,
         cancelled_at: serverTimestamp(),
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'order_status_changed',
+        category: 'orders',
+        module: 'orders',
+        entity_type: 'order',
+        entity_id: orderId,
+        entity_label: order.order_number || orderId,
+        old_status: order.status,
+        new_status: 'cancelled',
+        status_changed: true,
+        details: `Cancelled order ${order.order_number || orderId}${reason ? ` — Reason: ${reason}` : ''}`,
     });
 };
 
@@ -818,6 +924,15 @@ export const addItemsToOrder = async (orderId, newItems) => {
         vat_amount: Math.round(vatAmount * 100) / 100,
         total: Math.round((subtotal + vatAmount) * 100) / 100,
         updated_at: serverTimestamp(),
+    });
+    await logAuditEvent({
+        action: 'order_items_added',
+        category: 'orders',
+        module: 'orders',
+        entity_type: 'order',
+        entity_id: orderId,
+        entity_label: order.order_number || orderId,
+        details: `Merged ${newItems.length} item(s) into pending order ${order.order_number || orderId}`,
     });
 };
 

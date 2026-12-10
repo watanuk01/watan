@@ -17,6 +17,7 @@ import {
     writeBatch,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { logAuditEvent } from './auditService';
 
 const NOTIFICATIONS = 'notifications';
 const FCM_TOKENS = 'user_fcm_tokens';
@@ -113,6 +114,18 @@ export const createBroadcastNotification = async (data, recipientIds) => {
     }
 
     await batch.commit();
+    if (data.type === 'announcement' || data.createdBy) {
+        await logAuditEvent({
+            action: 'notification_broadcast',
+            category: 'notifications',
+            module: 'notifications',
+            entity_type: 'notification',
+            entity_id: ids[0] || '',
+            entity_label: data.title || 'Broadcast Notification',
+            details: `Sent "${data.title || 'Notification'}" (${data.type || 'announcement'}) to ${recipientIds.length} recipient(s)`,
+            actor: data.createdBy || null,
+        });
+    }
     return ids;
 };
 

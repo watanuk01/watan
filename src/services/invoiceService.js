@@ -30,6 +30,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { adjustStock } from './inventoryService';
+import { logAuditEvent, getCurrentActor } from './auditService';
 
 // ─── COLLECTIONS ───
 const INVOICES = 'invoices';
@@ -74,6 +75,15 @@ export const saveSupplierDetails = async (details) => {
         ...details,
         updated_at: serverTimestamp(),
     }, { merge: true });
+    await logAuditEvent({
+        action: 'supplier_details_updated',
+        category: 'invoices',
+        module: 'invoices',
+        entity_type: 'supplier_settings',
+        entity_id: 'supplier',
+        entity_label: details.name || 'Supplier Details',
+        details: `Updated invoice supplier details (${details.name || 'Supplier'})`,
+    });
 };
 
 // ═══════════════════════════════════════════════════════
@@ -533,6 +543,20 @@ export const updateInvoice = async (invoiceId, updates) => {
 
     await updateDoc(doc(db, INVOICES, invoiceId), updateData);
 
+    const statusChanged = status !== undefined && existingInvoice && status !== existingInvoice.status;
+    await logAuditEvent({
+        action: statusChanged ? 'invoice_status_changed' : 'invoice_updated',
+        category: 'invoices',
+        module: 'invoices',
+        entity_type: 'invoice',
+        entity_id: invoiceId,
+        entity_label: existingInvoice?.invoice_number || invoiceId,
+        old_status: statusChanged ? (existingInvoice.status || 'issued') : null,
+        new_status: statusChanged ? status : null,
+        status_changed: Boolean(statusChanged),
+        details: `Updated invoice ${existingInvoice?.invoice_number || invoiceId} (grand total £${totals.grand_total?.toFixed?.(2) ?? totals.grand_total ?? 0})`,
+    });
+
     return { id: invoiceId, ...updateData };
 };
 
@@ -731,15 +755,31 @@ export const getInvoiceById = async (invoiceId) => {
 export const updateInvoiceStatus = async (invoiceId, status) => {
     if (!invoiceId) throw new Error('Missing invoiceId');
     const cleanStatus = (status || 'issued').toLowerCase();
+    const actor = getCurrentActor();
 
     // 1. Try order invoices collection
     try {
         const invRef = doc(db, 'invoices', invoiceId);
         const snap = await getDoc(invRef);
         if (snap.exists()) {
+            const prev = snap.data();
             await updateDoc(invRef, {
                 status: cleanStatus,
+                status_changed_by: actor,
                 updated_at: serverTimestamp(),
+            });
+            await logAuditEvent({
+                action: 'invoice_status_changed',
+                category: 'invoices',
+                module: 'invoices',
+                entity_type: 'invoice',
+                entity_id: invoiceId,
+                entity_label: prev.invoice_number || invoiceId,
+                old_status: prev.status || 'issued',
+                new_status: cleanStatus,
+                status_changed: true,
+                details: `Changed invoice ${prev.invoice_number || invoiceId} status from "${prev.status || 'issued'}" to "${cleanStatus}"`,
+                actor,
             });
             return { id: invoiceId, status: cleanStatus };
         }
@@ -752,9 +792,24 @@ export const updateInvoiceStatus = async (invoiceId, status) => {
         const prodRef = doc(db, 'production_invoices', invoiceId);
         const prodSnap = await getDoc(prodRef);
         if (prodSnap.exists()) {
+            const prev = prodSnap.data();
             await updateDoc(prodRef, {
                 status: cleanStatus,
+                status_changed_by: actor,
                 updated_at: serverTimestamp(),
+            });
+            await logAuditEvent({
+                action: 'invoice_status_changed',
+                category: 'invoices',
+                module: 'invoices',
+                entity_type: 'production_invoice',
+                entity_id: invoiceId,
+                entity_label: prev.invoice_number || invoiceId,
+                old_status: prev.status || 'issued',
+                new_status: cleanStatus,
+                status_changed: true,
+                details: `Changed production invoice ${prev.invoice_number || invoiceId} status from "${prev.status || 'issued'}" to "${cleanStatus}"`,
+                actor,
             });
             return { id: invoiceId, status: cleanStatus };
         }
@@ -766,14 +821,29 @@ export const updateInvoiceStatus = async (invoiceId, status) => {
     try {
         await updateDoc(doc(db, 'invoices', invoiceId), {
             status: cleanStatus,
+            status_changed_by: actor,
             updated_at: serverTimestamp(),
         });
     } catch (err) {
         await updateDoc(doc(db, 'production_invoices', invoiceId), {
             status: cleanStatus,
+            status_changed_by: actor,
             updated_at: serverTimestamp(),
         });
     }
+
+    await logAuditEvent({
+        action: 'invoice_status_changed',
+        category: 'invoices',
+        module: 'invoices',
+        entity_type: 'invoice',
+        entity_id: invoiceId,
+        entity_label: invoiceId,
+        new_status: cleanStatus,
+        status_changed: true,
+        details: `Changed invoice ${invoiceId} status to "${cleanStatus}"`,
+        actor,
+    });
 
     return { id: invoiceId, status: cleanStatus };
 };

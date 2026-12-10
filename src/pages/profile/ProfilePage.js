@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { updateUser, getRoleLabel } from '../../services/userService';
+import { logAuditEvent } from '../../services/auditService';
 import {
     updatePassword,
     EmailAuthProvider,
@@ -80,6 +81,16 @@ const ProfilePage = () => {
 
             // Update password
             await updatePassword(currentUser, newPassword);
+            await updateUser(userProfile.id, { password: newPassword });
+            await logAuditEvent({
+                action: 'self_password_updated',
+                category: 'security',
+                module: 'profile',
+                entity_type: 'user',
+                entity_id: userProfile.id,
+                entity_label: userProfile.name || currentUser.email,
+                details: `${userProfile.name || currentUser.email} updated their own password`,
+            });
 
             toast.success('Password changed successfully');
             setShowPasswordForm(false);

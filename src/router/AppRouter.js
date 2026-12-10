@@ -1,8 +1,7 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import ProtectedRoute, { isSouthallBranch } from './ProtectedRoute';
-import { getDashboardPath } from './ProtectedRoute';
+import ProtectedRoute, { isSouthallBranch, getFallbackAccessiblePath } from './ProtectedRoute';
 
 // Layout
 import DashboardLayout from '../layouts/DashboardLayout';
@@ -16,8 +15,9 @@ import AdminDashboard from '../pages/dashboard/AdminDashboard';
 import RestaurantDashboard from '../pages/dashboard/RestaurantDashboard';
 import DeliveryDashboard from '../pages/dashboard/DeliveryDashboard';
 
-// User Management
-import UserManagement from '../pages/users/UserManagement';
+// User Access Control & Governance (Super Admin)
+import UserAccessControl from '../pages/users/UserAccessControl';
+import AuditLogs from '../pages/audit/AuditLogs';
 import ProfilePage from '../pages/profile/ProfilePage';
 import SettingsPage from '../pages/settings/SettingsPage';
 
@@ -90,28 +90,10 @@ import RestaurantsPage from '../pages/restaurants/RestaurantsPage';
 // Xero OAuth Callback
 import XeroCallback from '../pages/settings/XeroCallback';
 
-// Placeholder page for future modules
-const PlaceholderPage = ({ title }) => (
-    <div style={{ padding: 'var(--space-8)' }}>
-        <h1 style={{
-            fontFamily: 'var(--font-heading)',
-            color: 'var(--color-text-primary)',
-            marginBottom: 'var(--space-4)'
-        }}>
-            {title}
-        </h1>
-        <p style={{ color: 'var(--color-text-secondary)' }}>
-            This module is under development and will be available soon.
-        </p>
-    </div>
-);
-
 // Restaurant Dashboard Guard — only Southall branch gets access
 const RestaurantDashboardGuard = () => {
     const { userProfile } = useAuth();
     if (!userProfile) return null;
-    // Admin accessing via /restaurants/:id/dashboard is handled by a separate route
-    // This guard is only for restaurant roles
     if (!isSouthallBranch(userProfile)) {
         return <Navigate to="/restaurant/order" replace />;
     }
@@ -119,7 +101,7 @@ const RestaurantDashboardGuard = () => {
 };
 
 const AppRouter = () => {
-    const { currentUser, userProfile } = useAuth();
+    const { currentUser, userProfile, canAccessModule } = useAuth();
 
     return (
         <BrowserRouter>
@@ -129,7 +111,7 @@ const AppRouter = () => {
                     path="/login"
                     element={
                         currentUser ? (
-                            <Navigate to={getDashboardPath(userProfile?.role, userProfile?.restaurant_id, userProfile)} replace />
+                            <Navigate to={getFallbackAccessiblePath(userProfile, canAccessModule)} replace />
                         ) : (
                             <LoginPage />
                         )
@@ -139,7 +121,7 @@ const AppRouter = () => {
                     path="/forgot-password"
                     element={
                         currentUser ? (
-                            <Navigate to={getDashboardPath(userProfile?.role, userProfile?.restaurant_id, userProfile)} replace />
+                            <Navigate to={getFallbackAccessiblePath(userProfile, canAccessModule)} replace />
                         ) : (
                             <ForgotPasswordPage />
                         )
@@ -149,11 +131,11 @@ const AppRouter = () => {
                 {/* ─── QR Scan — Public (no auth) ─── */}
                 <Route path="/scan" element={<QrScanPage />} />
 
-                {/* ─── Xero OAuth Callback (inside protected area, admin only) ─── */}
+                {/* ─── Xero OAuth Callback (Super Admin only) ─── */}
                 <Route
                     path="/callback"
                     element={
-                        <ProtectedRoute allowedRoles={['admin']}>
+                        <ProtectedRoute allowedRoles={['super_admin']} moduleKey="settings">
                             <XeroCallback />
                         </ProtectedRoute>
                     }
@@ -167,23 +149,23 @@ const AppRouter = () => {
                         </ProtectedRoute>
                     }
                 >
-                    {/* Admin / CK Staff Dashboard (chef excluded) */}
+                    {/* Admin / Super Admin / CK Staff Dashboard */}
                     <Route
                         path="/dashboard"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff']} moduleKey="dashboard">
                                 <AdminDashboard />
                             </ProtectedRoute>
                         }
                     />
 
-                    {/* ─── Central Kitchen Modules (Admin + CK Staff) ─── */}
+                    {/* ─── Central Kitchen Modules ─── */}
 
                     {/* Inventory Sub-routes */}
                     <Route
                         path="/inventory/items"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="inventory">
                                 <InventoryItems />
                             </ProtectedRoute>
                         }
@@ -191,7 +173,7 @@ const AppRouter = () => {
                     <Route
                         path="/inventory/stock"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="inventory">
                                 <CurrentStock />
                             </ProtectedRoute>
                         }
@@ -199,7 +181,7 @@ const AppRouter = () => {
                     <Route
                         path="/inventory/batches"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="inventory">
                                 <Batches />
                             </ProtectedRoute>
                         }
@@ -207,7 +189,7 @@ const AppRouter = () => {
                     <Route
                         path="/inventory/low-stock"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="inventory">
                                 <LowStockAlerts />
                             </ProtectedRoute>
                         }
@@ -215,7 +197,7 @@ const AppRouter = () => {
                     <Route
                         path="/inventory/bulk-upload"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="inventory">
                                 <BulkUpload />
                             </ProtectedRoute>
                         }
@@ -223,7 +205,7 @@ const AppRouter = () => {
                     <Route
                         path="/purchase/create"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef', 'restaurant_manager', 'restaurant_manager_non_managed']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef', 'restaurant_manager', 'restaurant_manager_non_managed']} moduleKey="purchase">
                                 <CreatePurchaseOrder />
                             </ProtectedRoute>
                         }
@@ -231,7 +213,7 @@ const AppRouter = () => {
                     <Route
                         path="/purchase/pending"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef', 'restaurant_manager', 'restaurant_manager_non_managed']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef', 'restaurant_manager', 'restaurant_manager_non_managed']} moduleKey="purchase">
                                 <PendingOrders />
                             </ProtectedRoute>
                         }
@@ -239,17 +221,31 @@ const AppRouter = () => {
                     <Route
                         path="/purchase/history"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef', 'restaurant_manager', 'restaurant_manager_non_managed']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef', 'restaurant_manager', 'restaurant_manager_non_managed']} moduleKey="purchase">
                                 <PurchaseHistory />
                             </ProtectedRoute>
                         }
                     />
-                    <Route path="/purchase/quick" element={<ProtectedRoute allowedRoles={['admin', 'super_admin', 'ck_staff', 'chef', 'restaurant_manager', 'restaurant_manager_non_managed']}><QuickPurchase /></ProtectedRoute>} />
-                    <Route path="/purchase/petty-cash-history" element={<ProtectedRoute allowedRoles={['admin', 'super_admin', 'ck_staff', 'chef', 'restaurant_manager', 'restaurant_manager_non_managed']}><PettyCashHistory /></ProtectedRoute>} />
+                    <Route
+                        path="/purchase/quick"
+                        element={
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef', 'restaurant_manager', 'restaurant_manager_non_managed']} moduleKey="purchase">
+                                <QuickPurchase />
+                            </ProtectedRoute>
+                        }
+                    />
+                    <Route
+                        path="/purchase/petty-cash-history"
+                        element={
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef', 'restaurant_manager', 'restaurant_manager_non_managed']} moduleKey="purchase">
+                                <PettyCashHistory />
+                            </ProtectedRoute>
+                        }
+                    />
                     <Route
                         path="/production/start"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="production">
                                 <StartProduction />
                             </ProtectedRoute>
                         }
@@ -257,7 +253,7 @@ const AppRouter = () => {
                     <Route
                         path="/production/in-progress"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="production">
                                 <InProgress />
                             </ProtectedRoute>
                         }
@@ -265,7 +261,7 @@ const AppRouter = () => {
                     <Route
                         path="/production/history"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="production">
                                 <ProductionHistory />
                             </ProtectedRoute>
                         }
@@ -273,7 +269,7 @@ const AppRouter = () => {
                     <Route
                         path="/production/invoices"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="production">
                                 <ProductionInvoices />
                             </ProtectedRoute>
                         }
@@ -281,7 +277,7 @@ const AppRouter = () => {
                     <Route
                         path="/orders/today"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="orders">
                                 <TodaysOrders />
                             </ProtectedRoute>
                         }
@@ -289,7 +285,7 @@ const AppRouter = () => {
                     <Route
                         path="/orders/undelivered"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="orders">
                                 <UndeliveredOrders />
                             </ProtectedRoute>
                         }
@@ -297,7 +293,7 @@ const AppRouter = () => {
                     <Route
                         path="/orders/*"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="orders">
                                 <TodaysOrders />
                             </ProtectedRoute>
                         }
@@ -305,7 +301,7 @@ const AppRouter = () => {
                     <Route
                         path="/deliveries/manage"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="deliveries">
                                 <AdminDeliveryManagement />
                             </ProtectedRoute>
                         }
@@ -313,7 +309,7 @@ const AppRouter = () => {
                     <Route
                         path="/deliveries/analytics"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef']} moduleKey="deliveries">
                                 <DeliveryAnalytics />
                             </ProtectedRoute>
                         }
@@ -321,7 +317,7 @@ const AppRouter = () => {
                     <Route
                         path="/invoices/*"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff']} moduleKey="invoices">
                                 <InvoicesPage />
                             </ProtectedRoute>
                         }
@@ -329,7 +325,7 @@ const AppRouter = () => {
                     <Route
                         path="/waste/*"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'restaurant_manager', 'restaurant_manager_non_managed']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'restaurant_manager', 'restaurant_manager_non_managed']} moduleKey="waste">
                                 <WasteManagement />
                             </ProtectedRoute>
                         }
@@ -339,7 +335,7 @@ const AppRouter = () => {
                     <Route
                         path="/butchering"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef', 'butcher']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef', 'butcher']} moduleKey="butchering">
                                 <ButcherDashboard />
                             </ProtectedRoute>
                         }
@@ -347,7 +343,7 @@ const AppRouter = () => {
                     <Route
                         path="/butchering/dashboard"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef', 'butcher']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef', 'butcher']} moduleKey="butchering">
                                 <ButcherDashboard />
                             </ProtectedRoute>
                         }
@@ -355,7 +351,7 @@ const AppRouter = () => {
                     <Route
                         path="/butchering/new"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef', 'butcher']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef', 'butcher']} moduleKey="butchering">
                                 <NewButcheringOrder />
                             </ProtectedRoute>
                         }
@@ -363,7 +359,7 @@ const AppRouter = () => {
                     <Route
                         path="/butchering/history"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef', 'butcher']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef', 'butcher']} moduleKey="butchering">
                                 <ButcheringHistory />
                             </ProtectedRoute>
                         }
@@ -371,7 +367,7 @@ const AppRouter = () => {
                     <Route
                         path="/traceability"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef', 'butcher', 'restaurant_manager', 'restaurant_manager_non_managed']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef', 'butcher', 'restaurant_manager', 'restaurant_manager_non_managed']} moduleKey="butchering">
                                 <BatchTraceability />
                             </ProtectedRoute>
                         }
@@ -379,7 +375,7 @@ const AppRouter = () => {
                     <Route
                         path="/butchering/cut-types"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef', 'butcher']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef', 'butcher']} moduleKey="butchering">
                                 <CutTypesAdmin />
                             </ProtectedRoute>
                         }
@@ -387,7 +383,7 @@ const AppRouter = () => {
                     <Route
                         path="/butchering/purchase-order"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef', 'butcher']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef', 'butcher']} moduleKey="butchering">
                                 <ButcherPurchaseOrder />
                             </ProtectedRoute>
                         }
@@ -395,7 +391,7 @@ const AppRouter = () => {
                     <Route
                         path="/butchering/inventory"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff', 'chef', 'butcher']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'chef', 'butcher']} moduleKey="butchering">
                                 <ButcherInventory />
                             </ProtectedRoute>
                         }
@@ -403,7 +399,7 @@ const AppRouter = () => {
                     <Route
                         path="/restaurants/*"
                         element={
-                            <ProtectedRoute allowedRoles={['admin']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff']} moduleKey="restaurants">
                                 <RestaurantsPage />
                             </ProtectedRoute>
                         }
@@ -411,7 +407,7 @@ const AppRouter = () => {
                     <Route
                         path="/restaurants/:id/dashboard"
                         element={
-                            <ProtectedRoute allowedRoles={['admin']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff']} moduleKey="restaurants">
                                 <RestaurantDashboard />
                             </ProtectedRoute>
                         }
@@ -419,21 +415,15 @@ const AppRouter = () => {
                     <Route
                         path="/notifications/*"
                         element={
-                            <NotificationsPage />
-                        }
-                    />
-                    <Route
-                        path="/users/*"
-                        element={
-                            <ProtectedRoute allowedRoles={['admin']}>
-                                <UserManagement />
+                            <ProtectedRoute moduleKey="notifications">
+                                <NotificationsPage />
                             </ProtectedRoute>
                         }
                     />
                     <Route
                         path="/reports/item-sales"
                         element={
-                            <ProtectedRoute allowedRoles={['admin', 'ck_staff']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff']} moduleKey="reports">
                                 <ItemSalesReport />
                             </ProtectedRoute>
                         }
@@ -441,15 +431,41 @@ const AppRouter = () => {
                     <Route
                         path="/reports/*"
                         element={
-                                <ProtectedRoute allowedRoles={['admin', 'super_admin', 'ck_staff', 'butcher']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'ck_staff', 'butcher']} moduleKey="reports">
                                 <ReportsPage />
+                            </ProtectedRoute>
+                        }
+                    />
+
+                    {/* ─── Super Admin Only Modules (Removed from Admin) ─── */}
+                    <Route
+                        path="/users/*"
+                        element={
+                            <ProtectedRoute allowedRoles={['super_admin']} moduleKey="users">
+                                <Navigate to="/access-control" replace />
+                            </ProtectedRoute>
+                        }
+                    />
+                    <Route
+                        path="/access-control/*"
+                        element={
+                            <ProtectedRoute allowedRoles={['super_admin']} moduleKey="users">
+                                <UserAccessControl />
+                            </ProtectedRoute>
+                        }
+                    />
+                    <Route
+                        path="/audit-logs/*"
+                        element={
+                            <ProtectedRoute allowedRoles={['super_admin']} moduleKey="audit_logs">
+                                <AuditLogs />
                             </ProtectedRoute>
                         }
                     />
                     <Route
                         path="/settings/*"
                         element={
-                            <ProtectedRoute allowedRoles={['admin']}>
+                            <ProtectedRoute allowedRoles={['super_admin']} moduleKey="settings">
                                 <SettingsPage />
                             </ProtectedRoute>
                         }
@@ -462,7 +478,7 @@ const AppRouter = () => {
                     <Route
                         path="/restaurant/dashboard"
                         element={
-                            <ProtectedRoute allowedRoles={['restaurant_manager', 'restaurant_manager_non_managed']}>
+                            <ProtectedRoute allowedRoles={['restaurant_manager', 'restaurant_manager_non_managed']} moduleKey="dashboard">
                                 <RestaurantDashboardGuard />
                             </ProtectedRoute>
                         }
@@ -470,7 +486,7 @@ const AppRouter = () => {
                     <Route
                         path="/restaurant/order/*"
                         element={
-                            <ProtectedRoute allowedRoles={['restaurant_manager', 'restaurant_manager_non_managed']}>
+                            <ProtectedRoute allowedRoles={['restaurant_manager', 'restaurant_manager_non_managed']} moduleKey="restaurant_operations">
                                 <PlaceOrder />
                             </ProtectedRoute>
                         }
@@ -478,25 +494,32 @@ const AppRouter = () => {
                     <Route
                         path="/restaurant/inventory/*"
                         element={
-                            <ProtectedRoute allowedRoles={['restaurant_manager', 'restaurant_manager_non_managed']}>
+                            <ProtectedRoute allowedRoles={['restaurant_manager', 'restaurant_manager_non_managed']} moduleKey="restaurant_operations">
                                 <RestaurantInventory />
                             </ProtectedRoute>
                         }
                     />
-                    <Route path="/restaurant/stock-transfers" element={<ProtectedRoute allowedRoles={['restaurant_manager', 'restaurant_manager_non_managed']}><StockTransfers /></ProtectedRoute>} />
+                    <Route
+                        path="/restaurant/stock-transfers"
+                        element={
+                            <ProtectedRoute allowedRoles={['restaurant_manager', 'restaurant_manager_non_managed']} moduleKey="restaurant_operations">
+                                <StockTransfers />
+                            </ProtectedRoute>
+                        }
+                    />
                     <Route
                         path="/restaurant/orders/*"
                         element={
-                            <ProtectedRoute allowedRoles={['restaurant_manager', 'restaurant_manager_non_managed']}>
+                            <ProtectedRoute allowedRoles={['restaurant_manager', 'restaurant_manager_non_managed']} moduleKey="restaurant_operations">
                                 <OrderHistory />
                             </ProtectedRoute>
                         }
                     />
-                    {/* Restaurant Invoices — BLOCKED for all restaurant roles per requirement */}
+                    {/* Restaurant Invoices — admin & super_admin */}
                     <Route
                         path="/restaurant/invoices/*"
                         element={
-                            <ProtectedRoute allowedRoles={['admin']}>
+                            <ProtectedRoute allowedRoles={['super_admin', 'admin']} moduleKey="invoices">
                                 <RestaurantInvoices />
                             </ProtectedRoute>
                         }
@@ -504,7 +527,7 @@ const AppRouter = () => {
                     <Route
                         path="/restaurant/menu/*"
                         element={
-                            <ProtectedRoute allowedRoles={['restaurant_manager']}>
+                            <ProtectedRoute allowedRoles={['restaurant_manager']} moduleKey="restaurant_menu">
                                 <MenuManagement />
                             </ProtectedRoute>
                         }
@@ -512,7 +535,7 @@ const AppRouter = () => {
                     <Route
                         path="/restaurant/epos-mapping"
                         element={
-                            <ProtectedRoute allowedRoles={['restaurant_manager']}>
+                            <ProtectedRoute allowedRoles={['restaurant_manager']} moduleKey="restaurant_epos">
                                 <EposMapping />
                             </ProtectedRoute>
                         }
@@ -522,7 +545,7 @@ const AppRouter = () => {
                     <Route
                         path="/delivery/dashboard"
                         element={
-                            <ProtectedRoute allowedRoles={['delivery_partner']}>
+                            <ProtectedRoute allowedRoles={['delivery_partner']} moduleKey="delivery_portal">
                                 <DeliveryDashboard />
                             </ProtectedRoute>
                         }
@@ -530,7 +553,7 @@ const AppRouter = () => {
                     <Route
                         path="/delivery/pool/*"
                         element={
-                            <ProtectedRoute allowedRoles={['delivery_partner']}>
+                            <ProtectedRoute allowedRoles={['delivery_partner']} moduleKey="delivery_portal">
                                 <DeliveryOrders />
                             </ProtectedRoute>
                         }
@@ -538,7 +561,7 @@ const AppRouter = () => {
                     <Route
                         path="/delivery/history/*"
                         element={
-                            <ProtectedRoute allowedRoles={['delivery_partner']}>
+                            <ProtectedRoute allowedRoles={['delivery_partner']} moduleKey="delivery_portal">
                                 <DeliveryOrders />
                             </ProtectedRoute>
                         }

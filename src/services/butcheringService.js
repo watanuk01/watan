@@ -25,6 +25,7 @@ import {
     arrayUnion,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { logAuditEvent, getCurrentActor } from './auditService';
 
 // ─── COLLECTIONS ───
 const CUT_TYPES = 'cut_types';
@@ -134,6 +135,15 @@ export const createCutType = async (data) => {
         default_ck_item_name: data.default_ck_item_name || '',
         created_at: serverTimestamp(),
     });
+    await logAuditEvent({
+        action: 'cut_type_created',
+        category: 'butchering',
+        module: 'butchering',
+        entity_type: 'cut_type',
+        entity_id: docRef.id,
+        entity_label: data.name || docRef.id,
+        details: `Created cut type "${data.name}" (${data.animal_type || ''})`,
+    });
     return { id: docRef.id, ...data };
 };
 
@@ -148,11 +158,34 @@ export const updateCutType = async (id, data) => {
         default_ck_item_name: data.default_ck_item_name || '',
         updated_at: serverTimestamp(),
     });
+    await logAuditEvent({
+        action: 'cut_type_updated',
+        category: 'butchering',
+        module: 'butchering',
+        entity_type: 'cut_type',
+        entity_id: id,
+        entity_label: data.name || id,
+        details: `Updated cut type "${data.name || id}"`,
+    });
 };
 
 /** Delete Cut Type for admin cut types */
 export const deleteCutType = async (id) => {
+    const snap = await getDoc(doc(db, CUT_TYPES, id));
+    const name = snap.exists() ? snap.data().name : id;
     await deleteDoc(doc(db, CUT_TYPES, id));
+    await logAuditEvent({
+        action: 'cut_type_deleted',
+        category: 'butchering',
+        module: 'butchering',
+        entity_type: 'cut_type',
+        entity_id: id,
+        entity_label: name,
+        old_status: 'active',
+        new_status: 'deleted',
+        status_changed: true,
+        details: `Deleted cut type "${name}"`,
+    });
 };
 
 // ═══════════════════════════════════════════
@@ -238,6 +271,16 @@ export const createAnimal = async (data) => {
         });
     }
 
+    await logAuditEvent({
+        action: 'butcher_animal_created',
+        category: 'butchering',
+        module: 'butchering',
+        entity_type: 'butcher_animal',
+        entity_id: docRef.id,
+        entity_label: animalData.name || docRef.id,
+        details: `Created butcher animal "${animalData.name}" (${animalData.animal_type}) with ${animalData.cut_types.length} cuts`,
+    });
+
     return { id: docRef.id, ...animalData };
 };
 
@@ -292,10 +335,22 @@ export const updateAnimal = async (id, data) => {
             created_at: serverTimestamp(),
         });
     }
+
+    await logAuditEvent({
+        action: 'butcher_animal_updated',
+        category: 'butchering',
+        module: 'butchering',
+        entity_type: 'butcher_animal',
+        entity_id: id,
+        entity_label: animalData.name || id,
+        details: `Updated butcher animal "${animalData.name || id}" (${animalData.cut_types.length} cuts)`,
+    });
 };
 
 /** Delete an Animal master record and its synced cut types */
 export const deleteAnimal = async (id) => {
+    const prevSnap = await getDoc(doc(db, BUTCHER_ANIMALS, id));
+    const prevName = prevSnap.exists() ? prevSnap.data().name : id;
     try {
         const snap = await getDocs(query(collection(db, CUT_TYPES), where('animal_id', '==', id)));
         for (const d of snap.docs) {
@@ -305,6 +360,18 @@ export const deleteAnimal = async (id) => {
         console.warn('Could not clean synced cut types:', e);
     }
     await deleteDoc(doc(db, BUTCHER_ANIMALS, id));
+    await logAuditEvent({
+        action: 'butcher_animal_deleted',
+        category: 'butchering',
+        module: 'butchering',
+        entity_type: 'butcher_animal',
+        entity_id: id,
+        entity_label: prevName,
+        old_status: 'active',
+        new_status: 'deleted',
+        status_changed: true,
+        details: `Deleted butcher animal "${prevName}"`,
+    });
 };
 
 /**
@@ -738,6 +805,19 @@ export const createButcheringOrder = async (orderData) => {
     batchRef.set(orderRef, butcheringDocData);
 
     await batchRef.commit();
+
+    await logAuditEvent({
+        action: 'butchering_completed',
+        category: 'butchering',
+        module: 'butchering',
+        entity_type: 'butchering_order',
+        entity_id: orderRef.id,
+        entity_label: orderNo,
+        old_status: 'pending',
+        new_status: 'completed',
+        status_changed: true,
+        details: `Completed butchering order ${orderNo} from batch ${parentBatchNo} (output ${totalOutputWeight} kg, yield ${yieldPct}%)`,
+    });
 
     return {
         id: orderRef.id,
@@ -1350,6 +1430,17 @@ export const createButcherPurchaseOrder = async (poData) => {
     };
 
     const docRef = await addDoc(collection(db, PURCHASE_ORDERS), docData);
+    await logAuditEvent({
+        action: 'butcher_po_created',
+        category: 'butchering',
+        module: 'butchering',
+        entity_type: 'butcher_po',
+        entity_id: docRef.id,
+        entity_label: poNumber,
+        new_status: 'ordered',
+        status_changed: true,
+        details: `Created meat PO ${poNumber} for vendor ${vendorName}`,
+    });
     return { id: docRef.id, ...docData, created_at: new Date().toISOString() };
 };
 
@@ -1442,12 +1533,28 @@ export const receiveButcherPO = async (poId) => {
     }
 
     // Update PO status
+    const actor = getCurrentActor();
     bRef.update(doc(db, PURCHASE_ORDERS, poId), {
         status: 'received',
+        status_changed_by: actor,
         received_at: serverTimestamp(),
     });
 
     await bRef.commit();
+
+    await logAuditEvent({
+        action: 'butcher_po_status_changed',
+        category: 'butchering',
+        module: 'butchering',
+        entity_type: 'butcher_po',
+        entity_id: poId,
+        entity_label: poData.po_number || poId,
+        old_status: poData.status || 'ordered',
+        new_status: 'received',
+        status_changed: true,
+        details: `Received meat PO ${poData.po_number || poId} (${createdBatches.length} batches created)`,
+    });
+
     return { createdBatches };
 };
 
@@ -1552,6 +1659,16 @@ export const updateButcherPO = async (poId, editData) => {
     }
 
     await batchWriter.commit();
+
+    await logAuditEvent({
+        action: 'butcher_po_updated',
+        category: 'butchering',
+        module: 'butchering',
+        entity_type: 'butcher_po',
+        entity_id: poId,
+        entity_label: oldPO.po_number || poId,
+        details: `Updated meat PO ${oldPO.po_number || poId} (vendor: ${editData.vendor || oldPO.vendor}, total £${totalAmount.toFixed(2)})`,
+    });
 
     return {
         id: poId,
@@ -1764,6 +1881,16 @@ export const mapCutToCKInventory = async ({ cutBatch, destinationItem, transferW
     }
 
     await bRef.commit();
+
+    await logAuditEvent({
+        action: 'butcher_cut_mapped_to_ck',
+        category: 'butchering',
+        module: 'butchering',
+        entity_type: 'batch',
+        entity_id: newCkBatchRef.id,
+        entity_label: `${ckBatchNo} (${destinationItem.name})`,
+        details: `Mapped ${transferQty} kg from butcher cut "${cutBatch.cut_name || cutBatch.item_name || ''}" to CK item "${destinationItem.name}"`,
+    });
 
     return {
         success: true,

@@ -32,7 +32,7 @@ const timeAgo = (date) => {
 };
 
 const TopBar = () => {
-    const { userProfile, logout } = useAuth();
+    const { userProfile, logout, canAccessModule } = useAuth();
     const { toggleMobile } = useSidebar();
     const navigate = useNavigate();
     const location = useLocation();
@@ -113,9 +113,13 @@ const TopBar = () => {
             '/waste': 'Waste Management',
             '/restaurants': 'Restaurants',
             '/notifications': 'Notifications',
-            '/users': 'User Management',
+            '/users': 'User Access Control',
+            '/access-control': 'User Access Control',
+            '/audit-logs': 'Audit Logs',
             '/reports': 'Reports & Analytics',
             '/settings': 'Settings',
+            '/butchering': 'Butchering Operations',
+            '/traceability': 'Batch Traceability & QR',
             '/profile': 'My Profile',
             '/restaurant/dashboard': 'Restaurant Dashboard',
             '/restaurant/order': 'Order from Central Kitchen',
@@ -135,7 +139,8 @@ const TopBar = () => {
 
     const getRoleLabel = (role) => {
         const labels = {
-            admin: 'Super Admin',
+            super_admin: 'Super Admin',
+            admin: 'Admin',
             ck_staff: 'Kitchen Staff',
             chef: 'Head Chef',
             butcher: 'Master Butcher',
@@ -143,7 +148,7 @@ const TopBar = () => {
             restaurant_manager_non_managed: 'Restaurant Manager',
             delivery_partner: 'Delivery Partner',
         };
-        return labels[role] || 'User';
+        return labels[role] || role || 'User';
     };
 
     const getInitials = (name) => {
@@ -272,9 +277,11 @@ const TopBar = () => {
                             <button className="dropdown-item" onClick={() => { setShowUserMenu(false); navigate('/profile'); }}>
                                 <MdPerson /> Profile
                             </button>
-                            <button className="dropdown-item" onClick={() => { setShowUserMenu(false); navigate('/settings'); }}>
-                                <MdSettings /> Settings
-                            </button>
+                            {canAccessModule('settings') && (
+                                <button className="dropdown-item" onClick={() => { setShowUserMenu(false); navigate('/settings'); }}>
+                                    <MdSettings /> Settings
+                                </button>
+                            )}
                             <div className="dropdown-divider" />
                             <button className="dropdown-item danger" onClick={handleLogout}>
                                 <MdLogout /> Sign Out

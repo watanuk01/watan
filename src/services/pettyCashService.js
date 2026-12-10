@@ -2,6 +2,7 @@ import { addDoc, collection, getDocs, serverTimestamp } from 'firebase/firestore
 import { db } from '../firebase';
 import { addBatch, adjustStock, addItem } from './inventoryService';
 import { addStockFromDelivery } from './restaurantInventoryService';
+import { logAuditEvent } from './auditService';
 
 const PURCHASES = 'petty_cash_purchases';
 
@@ -120,6 +121,17 @@ export const savePettyCashPurchase = async ({ items, payment_method, receipt_bas
   };
 
   const ref = await addDoc(collection(db, PURCHASES), purchaseDoc);
+  await logAuditEvent({
+    action: 'petty_cash_created',
+    category: 'purchase',
+    module: 'purchase',
+    entity_type: 'petty_cash',
+    entity_id: ref.id,
+    entity_label: invoiceNumber,
+    new_status: 'paid',
+    status_changed: true,
+    details: `Recorded petty cash purchase ${invoiceNumber} (£${total.toFixed(2)}, ${payment_method || 'cash'}${restaurant_name ? `, ${restaurant_name}` : ''})`,
+  });
   return { id: ref.id, invoiceNumber };
 };
 

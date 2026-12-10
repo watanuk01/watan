@@ -26,6 +26,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { getFunctions, httpsCallable } from 'firebase/functions';
+import { logAuditEvent } from './auditService';
 
 // ─── COLLECTIONS ───
 const API_KEYS = 'epos_api_keys';
@@ -91,6 +92,17 @@ export const generateApiKey = async (restaurantId, restaurantName = '') => {
         created_at: serverTimestamp(),
     };
     await setDoc(ref, data);
+    await logAuditEvent({
+        action: 'epos_api_key_generated',
+        category: 'epos',
+        module: 'epos',
+        entity_type: 'epos_api_key',
+        entity_id: ref.id,
+        entity_label: restaurantName || restaurantId,
+        new_status: 'active',
+        status_changed: true,
+        details: `Generated EPOS API key for ${restaurantName || restaurantId}`,
+    });
     return { id: ref.id, ...data, api_key: apiKey };
 };
 
@@ -103,6 +115,18 @@ export const revokeApiKey = async (restaurantId) => {
     await updateDoc(doc(db, API_KEYS, existing.id), {
         is_active: false,
         revoked_at: serverTimestamp(),
+    });
+    await logAuditEvent({
+        action: 'epos_api_key_revoked',
+        category: 'epos',
+        module: 'epos',
+        entity_type: 'epos_api_key',
+        entity_id: existing.id,
+        entity_label: existing.restaurant_name || restaurantId,
+        old_status: 'active',
+        new_status: 'revoked',
+        status_changed: true,
+        details: `Revoked EPOS API key for ${existing.restaurant_name || restaurantId}`,
     });
 };
 
@@ -310,11 +334,31 @@ export const saveEposItemMapping = async (data) => {
         // Update existing
         const ref = doc(db, MAPPINGS, snap.docs[0].id);
         await updateDoc(ref, mappingData);
+        await logAuditEvent({
+            action: 'epos_mapping_updated',
+            category: 'epos',
+            module: 'restaurant_epos',
+            entity_type: 'epos_mapping',
+            entity_id: snap.docs[0].id,
+            entity_label: `${data.epos_item_name || data.epos_item_id} → ${data.mapped_menu_item_name || data.mapped_menu_item_id}`,
+            details: `Updated EPOS mapping for "${data.epos_item_name || data.epos_item_id}"`,
+        });
         return { id: snap.docs[0].id, ...mappingData };
     } else {
         // Create new
         mappingData.created_at = serverTimestamp();
         const ref = await addDoc(collection(db, MAPPINGS), mappingData);
+        await logAuditEvent({
+            action: 'epos_mapping_created',
+            category: 'epos',
+            module: 'restaurant_epos',
+            entity_type: 'epos_mapping',
+            entity_id: ref.id,
+            entity_label: `${data.epos_item_name || data.epos_item_id} → ${data.mapped_menu_item_name || data.mapped_menu_item_id}`,
+            new_status: mappingData.is_active ? 'active' : 'inactive',
+            status_changed: true,
+            details: `Created EPOS mapping "${data.epos_item_name || data.epos_item_id}" → "${data.mapped_menu_item_name || ''}"`,
+        });
         return { id: ref.id, ...mappingData };
     }
 };
@@ -323,7 +367,22 @@ export const saveEposItemMapping = async (data) => {
  * Delete an EPOS item mapping.
  */
 export const deleteEposItemMapping = async (mappingId) => {
-    await deleteDoc(doc(db, MAPPINGS, mappingId));
+    const ref = doc(db, MAPPINGS, mappingId);
+    const snap = await getDoc(ref);
+    const prev = snap.exists() ? snap.data() : {};
+    await deleteDoc(ref);
+    await logAuditEvent({
+        action: 'epos_mapping_deleted',
+        category: 'epos',
+        module: 'restaurant_epos',
+        entity_type: 'epos_mapping',
+        entity_id: mappingId,
+        entity_label: prev.epos_item_name || mappingId,
+        old_status: prev.is_active !== false ? 'active' : 'inactive',
+        new_status: 'deleted',
+        status_changed: true,
+        details: `Deleted EPOS mapping "${prev.epos_item_name || mappingId}"`,
+    });
 };
 
 /**
@@ -333,8 +392,21 @@ export const toggleEposItemMapping = async (mappingId) => {
     const ref = doc(db, MAPPINGS, mappingId);
     const snap = await getDoc(ref);
     if (!snap.exists()) throw new Error('Mapping not found');
-    const current = snap.data().is_active !== false;
+    const prev = snap.data();
+    const current = prev.is_active !== false;
     await updateDoc(ref, { is_active: !current, updated_at: serverTimestamp() });
+    await logAuditEvent({
+        action: 'epos_mapping_status_changed',
+        category: 'epos',
+        module: 'restaurant_epos',
+        entity_type: 'epos_mapping',
+        entity_id: mappingId,
+        entity_label: prev.epos_item_name || mappingId,
+        old_status: current ? 'active' : 'inactive',
+        new_status: !current ? 'active' : 'inactive',
+        status_changed: true,
+        details: `Toggled EPOS mapping "${prev.epos_item_name || mappingId}" to ${!current ? 'active' : 'inactive'}`,
+    });
     return !current;
 };
 

@@ -25,6 +25,7 @@ import {
     increment,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { logAuditEvent } from './auditService';
 
 // ─── COLLECTIONS ───
 const CATEGORIES = 'inventory_categories';
@@ -215,6 +216,17 @@ export const addCategory = async (data) => {
         enabled: data.enabled !== undefined ? Boolean(data.enabled) : true,
         created_at: serverTimestamp(),
     });
+    await logAuditEvent({
+        action: 'category_created',
+        category: 'inventory',
+        module: 'inventory',
+        entity_type: 'category',
+        entity_id: docRef.id,
+        entity_label: data.name || docRef.id,
+        new_status: 'active',
+        status_changed: true,
+        details: `Created inventory category "${data.name}" (${data.item_type})`,
+    });
     return { id: docRef.id, ...data };
 };
 
@@ -230,6 +242,16 @@ export const updateCategory = async (id, data) => {
     await updateDoc(catRef, {
         ...data,
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'category_updated',
+        category: 'inventory',
+        module: 'inventory',
+        entity_type: 'category',
+        entity_id: id,
+        entity_label: data.name || oldData.name || id,
+        details: `Updated category "${oldData.name || id}"${nameChanged ? ` → renamed to "${data.name}"` : ''}`,
     });
 
     // If name changed, cascade to all items with this category_id
@@ -318,7 +340,21 @@ export const deleteCategory = async (id) => {
     if (!snap.empty) {
         throw new Error('Cannot delete category that has items. Move or delete items first.');
     }
+    const catSnap = await getDoc(doc(db, CATEGORIES, id));
+    const catName = catSnap.exists() ? catSnap.data().name : id;
     await deleteDoc(doc(db, CATEGORIES, id));
+    await logAuditEvent({
+        action: 'category_deleted',
+        category: 'inventory',
+        module: 'inventory',
+        entity_type: 'category',
+        entity_id: id,
+        entity_label: catName,
+        old_status: 'active',
+        new_status: 'deleted',
+        status_changed: true,
+        details: `Deleted inventory category "${catName}"`,
+    });
 };
 
 // ═══════════════════════════════════════════
@@ -445,10 +481,24 @@ export const addItem = async (data) => {
     }
 
     const docRef = await addDoc(collection(db, ITEMS), itemData);
+    await logAuditEvent({
+        action: 'item_created',
+        category: 'inventory',
+        module: 'inventory',
+        entity_type: 'inventory_item',
+        entity_id: docRef.id,
+        entity_label: itemData.name || docRef.id,
+        new_status: 'active',
+        status_changed: true,
+        details: `Created ${itemData.item_type} item "${itemData.name}" (${itemData.unit || 'kg'})`,
+    });
     return { id: docRef.id, ...itemData };
 };
 
 export const updateItem = async (id, data) => {
+    const itemRef = doc(db, ITEMS, id);
+    const prevSnap = await getDoc(itemRef);
+    const prev = prevSnap.exists() ? prevSnap.data() : {};
     const updateData = { ...data, updated_at: serverTimestamp() };
     // Ensure VAT consistency
     if (updateData.vat_exempt) {
@@ -456,7 +506,17 @@ export const updateItem = async (id, data) => {
     }
     // Clean undefined values
     Object.keys(updateData).forEach(k => updateData[k] === undefined && delete updateData[k]);
-    await updateDoc(doc(db, ITEMS, id), updateData);
+    await updateDoc(itemRef, updateData);
+    await logAuditEvent({
+        action: 'item_updated',
+        category: 'inventory',
+        module: 'inventory',
+        entity_type: 'inventory_item',
+        entity_id: id,
+        entity_label: data.name || prev.name || id,
+        details: `Updated inventory item "${data.name || prev.name || id}"`,
+        metadata: { updated_fields: Object.keys(data || {}) },
+    });
 };
 
 /**
@@ -519,7 +579,21 @@ export const deleteItem = async (id, options = {}) => {
         await Promise.all(batchDeletePromises);
     }
 
+    const itemSnap = await getDoc(doc(db, ITEMS, id));
+    const itemName = itemSnap.exists() ? itemSnap.data().name : id;
     await deleteDoc(doc(db, ITEMS, id));
+    await logAuditEvent({
+        action: 'item_deleted',
+        category: 'inventory',
+        module: 'inventory',
+        entity_type: 'inventory_item',
+        entity_id: id,
+        entity_label: itemName,
+        old_status: 'active',
+        new_status: 'deleted',
+        status_changed: true,
+        details: `Deleted inventory item "${itemName}"${force ? ' (forced with batches)' : ''}`,
+    });
 };
 
 export const getLowStockItems = async (itemType = null) => {
@@ -620,9 +694,25 @@ export const addBatch = async (data) => {
 };
 
 export const updateBatch = async (id, data) => {
-    await updateDoc(doc(db, BATCHES, id), {
+    const batchRef = doc(db, BATCHES, id);
+    const prevSnap = await getDoc(batchRef);
+    const prev = prevSnap.exists() ? prevSnap.data() : {};
+    await updateDoc(batchRef, {
         ...data,
         updated_at: serverTimestamp(),
+    });
+    const statusChanged = data.status && data.status !== prev.status;
+    await logAuditEvent({
+        action: statusChanged ? 'batch_status_changed' : 'batch_updated',
+        category: 'inventory',
+        module: 'inventory',
+        entity_type: 'batch',
+        entity_id: id,
+        entity_label: prev.batch_number || prev.item_name || id,
+        old_status: statusChanged ? prev.status : null,
+        new_status: statusChanged ? data.status : null,
+        status_changed: Boolean(statusChanged),
+        details: `Updated batch ${prev.batch_number || id} (${prev.item_name || ''})`,
     });
 };
 
@@ -697,6 +787,17 @@ export const adjustStock = async (itemId, quantity, reason, batchId = null) => {
     if (batchId && quantity < 0) {
         await consumeBatch(batchId, Math.abs(quantity), null); // don't double-decrement item
     }
+
+    await logAuditEvent({
+        action: 'stock_adjusted',
+        category: 'inventory',
+        module: 'inventory',
+        entity_type: 'inventory_item',
+        entity_id: itemId,
+        entity_label: itemId,
+        details: `Adjusted stock (${quantity >= 0 ? '+' : ''}${quantity})${reason ? ` — ${reason}` : ''}`,
+        metadata: { quantity, reason: reason || '', batch_id: batchId || null },
+    });
 };
 
 /**
@@ -857,14 +958,44 @@ export const cleanupOldCategories = async () => {
 // ═══════════════════════════════════════════
 
 export const toggleItemEnabled = async (itemId, enabled) => {
-    await updateDoc(doc(db, ITEMS, itemId), {
+    const ref = doc(db, ITEMS, itemId);
+    const snap = await getDoc(ref);
+    const prev = snap.exists() ? snap.data() : {};
+    await updateDoc(ref, {
         enabled: Boolean(enabled),
         updated_at: serverTimestamp(),
+    });
+    await logAuditEvent({
+        action: 'item_status_changed',
+        category: 'inventory',
+        module: 'inventory',
+        entity_type: 'inventory_item',
+        entity_id: itemId,
+        entity_label: prev.name || itemId,
+        old_status: prev.enabled !== false ? 'enabled' : 'disabled',
+        new_status: enabled ? 'enabled' : 'disabled',
+        status_changed: true,
+        details: `${enabled ? 'Enabled' : 'Disabled'} item "${prev.name || itemId}"`,
     });
 };
 
 export const toggleCategoryEnabled = async (categoryId, enabled) => {
-    await updateDoc(doc(db, CATEGORIES, categoryId), {
+    const ref = doc(db, CATEGORIES, categoryId);
+    const snap = await getDoc(ref);
+    const prev = snap.exists() ? snap.data() : {};
+    await updateDoc(ref, {
         enabled: Boolean(enabled),
+    });
+    await logAuditEvent({
+        action: 'category_status_changed',
+        category: 'inventory',
+        module: 'inventory',
+        entity_type: 'category',
+        entity_id: categoryId,
+        entity_label: prev.name || categoryId,
+        old_status: prev.enabled !== false ? 'enabled' : 'disabled',
+        new_status: enabled ? 'enabled' : 'disabled',
+        status_changed: true,
+        details: `${enabled ? 'Enabled' : 'Disabled'} category "${prev.name || categoryId}"`,
     });
 };

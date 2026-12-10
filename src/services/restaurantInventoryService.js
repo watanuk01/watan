@@ -25,6 +25,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { createBroadcastNotification } from './notificationService';
+import { logAuditEvent } from './auditService';
 
 // ─── COLLECTION ───
 const REST_INVENTORY = 'restaurant_inventory';
@@ -363,6 +364,17 @@ export const adjustRestaurantStock = async (restaurantId, restInventoryDocId, ad
         last_updated: serverTimestamp(),
     });
 
+    await logAuditEvent({
+        action: 'restaurant_stock_adjusted',
+        category: 'restaurant_inventory',
+        module: 'restaurant_operations',
+        entity_type: 'restaurant_inventory',
+        entity_id: restInventoryDocId,
+        entity_label: current.item_name || restInventoryDocId,
+        details: `Adjusted "${current.item_name}" at ${restaurantId} by ${adjustmentQty >= 0 ? '+' : ''}${adjustmentQty} ${current.unit || ''} (${current.current_stock || 0} → ${newStock})${reason ? ` — ${reason}` : ''}`,
+        actor: adjustedBy,
+    });
+
     // Notify all admin users
     try {
         const adminIds = await getAdminUserIds();
@@ -431,9 +443,21 @@ export const getRestaurantLowStockItems = async (restaurantId) => {
  */
 export const updateRestaurantItemSettings = async (restInventoryDocId, updates) => {
     const ref = doc(db, REST_INVENTORY, restInventoryDocId);
+    const snap = await getDoc(ref);
+    const prev = snap.exists() ? snap.data() : {};
     await updateDoc(ref, {
         ...updates,
         last_updated: serverTimestamp(),
+    });
+    await logAuditEvent({
+        action: 'restaurant_item_settings_updated',
+        category: 'restaurant_inventory',
+        module: 'restaurant_operations',
+        entity_type: 'restaurant_inventory',
+        entity_id: restInventoryDocId,
+        entity_label: prev.item_name || restInventoryDocId,
+        details: `Updated restaurant inventory settings for "${prev.item_name || restInventoryDocId}"`,
+        metadata: updates,
     });
 };
 

@@ -24,6 +24,7 @@ import {
     serverTimestamp,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import { logAuditEvent } from './auditService';
 
 // ─── COLLECTION ───
 const MENU_ITEMS = 'menu_items';
@@ -435,6 +436,17 @@ export const createMenuItem = async (data) => {
     };
 
     await setDoc(ref, menuItem);
+    await logAuditEvent({
+        action: 'menu_item_created',
+        category: 'menu',
+        module: 'restaurant_menu',
+        entity_type: 'menu_item',
+        entity_id: ref.id,
+        entity_label: menuItem.name || ref.id,
+        new_status: menuItem.is_active ? 'active' : 'inactive',
+        status_changed: true,
+        details: `Created menu item "${menuItem.name}" (${menuItem.category || 'Uncategorized'})`,
+    });
     return { id: ref.id, ...menuItem };
 };
 
@@ -472,9 +484,20 @@ export const updateMenuItem = async (menuItemId, updates) => {
         }));
     }
 
+    const prevSnap = await getDoc(ref);
+    const prev = prevSnap.exists() ? prevSnap.data() : {};
     await updateDoc(ref, {
         ...updates,
         updated_at: serverTimestamp(),
+    });
+    await logAuditEvent({
+        action: 'menu_item_updated',
+        category: 'menu',
+        module: 'restaurant_menu',
+        entity_type: 'menu_item',
+        entity_id: menuItemId,
+        entity_label: updates.name || prev.name || menuItemId,
+        details: `Updated menu item "${updates.name || prev.name || menuItemId}"`,
     });
 };
 
@@ -482,7 +505,22 @@ export const updateMenuItem = async (menuItemId, updates) => {
  * Delete a menu item (hard delete).
  */
 export const deleteMenuItem = async (menuItemId) => {
-    await deleteDoc(doc(db, MENU_ITEMS, menuItemId));
+    const ref = doc(db, MENU_ITEMS, menuItemId);
+    const snap = await getDoc(ref);
+    const prev = snap.exists() ? snap.data() : {};
+    await deleteDoc(ref);
+    await logAuditEvent({
+        action: 'menu_item_deleted',
+        category: 'menu',
+        module: 'restaurant_menu',
+        entity_type: 'menu_item',
+        entity_id: menuItemId,
+        entity_label: prev.name || menuItemId,
+        old_status: prev.is_active !== false ? 'active' : 'inactive',
+        new_status: 'deleted',
+        status_changed: true,
+        details: `Deleted menu item "${prev.name || menuItemId}"`,
+    });
 };
 
 /**
@@ -493,10 +531,24 @@ export const toggleMenuItemActive = async (menuItemId) => {
     const snap = await getDoc(ref);
     if (!snap.exists()) throw new Error('Menu item not found');
 
-    const currentActive = snap.data().is_active !== false;
+    const prev = snap.data();
+    const currentActive = prev.is_active !== false;
     await updateDoc(ref, {
         is_active: !currentActive,
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'menu_item_status_changed',
+        category: 'menu',
+        module: 'restaurant_menu',
+        entity_type: 'menu_item',
+        entity_id: menuItemId,
+        entity_label: prev.name || menuItemId,
+        old_status: currentActive ? 'active' : 'inactive',
+        new_status: !currentActive ? 'active' : 'inactive',
+        status_changed: true,
+        details: `Toggled menu item "${prev.name || menuItemId}" to ${!currentActive ? 'active' : 'inactive'}`,
     });
 
     return !currentActive;

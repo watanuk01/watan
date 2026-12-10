@@ -12,6 +12,7 @@
 
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../firebase';
+import { logAuditEvent } from './auditService';
 
 const COLLECTION = 'settings';
 
@@ -82,6 +83,15 @@ export const updateSettings = async (section, data) => {
         ...data,
         updated_at: new Date(),
     }, { merge: true });
+    await logAuditEvent({
+        action: 'settings_updated',
+        category: 'settings',
+        module: 'settings',
+        entity_type: 'settings',
+        entity_id: section,
+        entity_label: `Settings: ${section}`,
+        details: `Updated "${section}" system settings`,
+    });
 };
 
 // ═══════════════════════════════════════════════════════
@@ -164,6 +174,16 @@ export const addXeroAccount = async ({ name, client_id, client_secret, redirect_
         updated_at: new Date(),
     }, { merge: true });
 
+    await logAuditEvent({
+        action: 'xero_account_added',
+        category: 'settings',
+        module: 'settings',
+        entity_type: 'xero_account',
+        entity_id: id,
+        entity_label: newAccount.name,
+        details: `Added Xero account "${newAccount.name}"`,
+    });
+
     return id;
 };
 
@@ -183,6 +203,16 @@ export const updateXeroAccount = async (accountId, updates) => {
         xero_accounts: accounts,
         updated_at: new Date(),
     }, { merge: true });
+
+    await logAuditEvent({
+        action: 'xero_account_updated',
+        category: 'settings',
+        module: 'settings',
+        entity_type: 'xero_account',
+        entity_id: accountId,
+        entity_label: accounts[idx].name || accountId,
+        details: `Updated Xero account "${accounts[idx].name || accountId}"`,
+    });
 };
 
 /**
@@ -202,6 +232,16 @@ export const removeXeroAccount = async (accountId) => {
         xero_restaurant_mappings: mappings,
         updated_at: new Date(),
     }, { merge: true });
+
+    await logAuditEvent({
+        action: 'xero_account_removed',
+        category: 'settings',
+        module: 'settings',
+        entity_type: 'xero_account',
+        entity_id: accountId,
+        entity_label: accountId,
+        details: `Removed Xero account ${accountId}`,
+    });
 };
 
 // ═══════════════════════════════════════════════════════
@@ -275,6 +315,16 @@ export const saveAllXeroRestaurantMappings = async (mappings) => {
         })),
         updated_at: new Date(),
     }, { merge: true });
+
+    await logAuditEvent({
+        action: 'xero_mappings_saved',
+        category: 'settings',
+        module: 'settings',
+        entity_type: 'xero_mappings',
+        entity_id: 'xero_restaurant_mappings',
+        entity_label: `${mappings.length} restaurant mapping(s)`,
+        details: `Saved Xero restaurant mappings (${mappings.length} restaurants)`,
+    });
 };
 
 /**

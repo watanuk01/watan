@@ -1,6 +1,7 @@
 import { addDoc, collection, doc, getDoc, getDocs, increment, query, serverTimestamp, updateDoc, where, writeBatch } from 'firebase/firestore';
 import { db } from '../firebase';
 import { addStockFromDelivery, deductRestaurantStock, getRestaurantItem } from './restaurantInventoryService';
+import { logAuditEvent, getCurrentActor } from './auditService';
 
 const TRANSFERS = 'stock_transfers';
 const CREDITS = 'stock_transfer_credits';
@@ -61,6 +62,17 @@ export const createStockTransfer = async ({ borrower, lender, items, notes = '',
     created_at: serverTimestamp(),
     updated_at: serverTimestamp(),
   });
+  await logAuditEvent({
+    action: 'stock_transfer_requested',
+    category: 'stock_transfers',
+    module: 'restaurant_operations',
+    entity_type: 'stock_transfer',
+    entity_id: ref.id,
+    entity_label: `Transfer ${lender.name || ''} → ${borrower.name || ''}`.trim(),
+    new_status: 'requested',
+    status_changed: true,
+    details: `Requested stock transfer of ${cleaned.length} item(s) from ${lender.name} to ${borrower.name}`,
+  });
   return ref.id;
 };
 
@@ -83,9 +95,31 @@ export const getStockTransfers = async (restaurantId, userProfile = null) => {
   }).sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
 };
 
-export const rejectStockTransfer = (id, reason) => {
+export const rejectStockTransfer = async (id, reason) => {
   if (!reason?.trim()) throw new Error('A rejection reason is required');
-  return updateDoc(doc(db, TRANSFERS, id), { status: 'rejected', rejection_reason: reason.trim(), rejected_at: serverTimestamp(), updated_at: serverTimestamp() });
+  const transferRef = doc(db, TRANSFERS, id);
+  const snap = await getDoc(transferRef);
+  const prev = snap.exists() ? snap.data() : {};
+  const actor = getCurrentActor();
+  await updateDoc(transferRef, {
+    status: 'rejected',
+    rejection_reason: reason.trim(),
+    status_changed_by: actor,
+    rejected_at: serverTimestamp(),
+    updated_at: serverTimestamp(),
+  });
+  await logAuditEvent({
+    action: 'stock_transfer_status_changed',
+    category: 'stock_transfers',
+    module: 'restaurant_operations',
+    entity_type: 'stock_transfer',
+    entity_id: id,
+    entity_label: `Transfer ${prev.lender_name || ''} → ${prev.borrower_name || ''}`.trim(),
+    old_status: prev.status || 'requested',
+    new_status: 'rejected',
+    status_changed: true,
+    details: `Rejected stock transfer — Reason: ${reason.trim()}`,
+  });
 };
 
 export const acceptStockTransfer = async (transfer, items) => {
@@ -137,12 +171,26 @@ export const acceptStockTransfer = async (transfer, items) => {
     }
 
     const total = Math.round(approved.reduce((sum, i) => sum + i.value, 0) * 100) / 100;
+    const actor = getCurrentActor();
     await updateDoc(transferRef, {
       status: 'accepted',
       items: approved,
       total_value: total,
+      status_changed_by: actor,
       accepted_at: serverTimestamp(),
       updated_at: serverTimestamp(),
+    });
+    await logAuditEvent({
+      action: 'stock_transfer_status_changed',
+      category: 'stock_transfers',
+      module: 'restaurant_operations',
+      entity_type: 'stock_transfer',
+      entity_id: transfer.id,
+      entity_label: `Transfer ${transfer.lender_name || ''} → ${transfer.borrower_name || ''}`.trim(),
+      old_status: fresh.status || 'requested',
+      new_status: 'accepted',
+      status_changed: true,
+      details: `Accepted stock transfer (${approved.length} items, £${total.toFixed(2)})`,
     });
   } catch (err) {
     await updateDoc(transferRef, { status: 'requested', updated_at: serverTimestamp() });
@@ -174,8 +222,10 @@ export const receiveStockTransfer = async (transfer) => {
     await addStockFromDelivery(transfer.borrower_id, itemsToReceive, `Transfer ${transfer.id}`);
 
     const batch = writeBatch(db);
+    const actor = getCurrentActor();
     batch.update(transferRef, {
       status: 'received',
+      status_changed_by: actor,
       received_at: serverTimestamp(),
       updated_at: serverTimestamp(),
     });
@@ -190,6 +240,18 @@ export const receiveStockTransfer = async (transfer) => {
       created_at: serverTimestamp(),
     });
     await batch.commit();
+    await logAuditEvent({
+      action: 'stock_transfer_status_changed',
+      category: 'stock_transfers',
+      module: 'restaurant_operations',
+      entity_type: 'stock_transfer',
+      entity_id: transfer.id,
+      entity_label: `Transfer ${transfer.lender_name || ''} → ${transfer.borrower_name || ''}`.trim(),
+      old_status: fresh.status || 'accepted',
+      new_status: 'received',
+      status_changed: true,
+      details: `Received stock transfer at ${transfer.borrower_name || 'borrower'}`,
+    });
   } catch (err) {
     await updateDoc(transferRef, { status: 'accepted', updated_at: serverTimestamp() });
     throw err;

@@ -27,6 +27,7 @@ import {
 import { db } from '../firebase';
 import { addBatch, generateBatchNumber } from './inventoryService';
 import { addStockFromDelivery } from './restaurantInventoryService';
+import { logAuditEvent, getCurrentActor } from './auditService';
 
 // ─── COLLECTION ───
 const PURCHASE_ORDERS = 'purchase_orders';
@@ -107,6 +108,17 @@ export const createPurchaseOrder = async (data) => {
     };
 
     const docRef = await addDoc(collection(db, PURCHASE_ORDERS), orderData);
+    await logAuditEvent({
+        action: 'purchase_order_created',
+        category: 'purchase',
+        module: 'purchase',
+        entity_type: 'purchase_order',
+        entity_id: docRef.id,
+        entity_label: poNumber,
+        new_status: 'pending',
+        status_changed: true,
+        details: `Created purchase order ${poNumber} for vendor ${data.vendor || 'N/A'} (£${totalAmount.toFixed(2)})`,
+    });
     return { id: docRef.id, ...orderData, po_number: poNumber };
 };
 
@@ -286,11 +298,13 @@ export const receivePurchaseOrder = async (orderId, receivedItems, receivedBy = 
         (sum, i) => sum + (i.received_quantity * (i.received_price || i.unit_price)), 0
     );
 
+    const actor = getCurrentActor();
     await updateDoc(orderRef, {
         items: updatedItems,
         status: newStatus,
         received_total: receivedTotal,
         received_by: receivedBy,
+        status_changed_by: actor,
         vendor: receiptDetails.vendor || orderData.vendor || '',
         invoice_no: receiptDetails.invoice_no ?? orderData.invoice_no ?? '',
         invoice_date: receiptDetails.invoice_date ?? orderData.invoice_date ?? null,
@@ -299,6 +313,19 @@ export const receivePurchaseOrder = async (orderId, receivedItems, receivedBy = 
         receive_notes: receiptDetails.receive_notes || '',
         received_at: serverTimestamp(),
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'purchase_status_changed',
+        category: 'purchase',
+        module: 'purchase',
+        entity_type: 'purchase_order',
+        entity_id: orderId,
+        entity_label: orderData.po_number || orderId,
+        old_status: orderData.status,
+        new_status: newStatus,
+        status_changed: true,
+        details: `Received purchase order ${orderData.po_number || orderId} (${orderData.status} -> ${newStatus})`,
     });
 
     return { status: newStatus, createdBatches, receivedTotal };
@@ -322,6 +349,15 @@ export const updateReceivedPurchaseReview = async (orderId, { vendor, invoice_no
         updated_at: serverTimestamp(),
     })));
     await updateDoc(ref, { vendor: vendor || order.vendor || '', invoice_no: invoice_no || '', invoice_date: invoice_date || null, receive_notes: receive_notes || '', items: updatedItems, received_total: receivedTotal, receipt_reviewed_at: serverTimestamp(), updated_at: serverTimestamp() });
+    await logAuditEvent({
+        action: 'purchase_review_updated',
+        category: 'purchase',
+        module: 'purchase',
+        entity_type: 'purchase_order',
+        entity_id: orderId,
+        entity_label: order.po_number || orderId,
+        details: `Reviewed/updated receipt for ${order.po_number || orderId} (vendor: ${vendor || order.vendor || ''}, total £${receivedTotal.toFixed(2)})`,
+    });
     return { ...order, id: orderId, vendor, invoice_no, invoice_date, receive_notes, items: updatedItems, received_total: receivedTotal };
 };
 
@@ -425,6 +461,7 @@ export const updatePurchaseOrder = async (orderId, editData) => {
             : editData.expected_delivery_date)
         : order.expected_delivery_date;
 
+    const actor = getCurrentActor();
     await updateDoc(ref, {
         vendor: editData.vendor || order.vendor || '',
         invoice_no: editData.invoice_no ?? order.invoice_no ?? '',
@@ -437,7 +474,21 @@ export const updatePurchaseOrder = async (orderId, editData) => {
         total_amount: totalAmount,
         received_total: receivedTotal,
         status: newStatus,
+        status_changed_by: newStatus !== order.status ? actor : (order.status_changed_by || null),
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: newStatus !== order.status ? 'purchase_status_changed' : 'purchase_order_updated',
+        category: 'purchase',
+        module: 'purchase',
+        entity_type: 'purchase_order',
+        entity_id: orderId,
+        entity_label: order.po_number || orderId,
+        old_status: newStatus !== order.status ? order.status : null,
+        new_status: newStatus !== order.status ? newStatus : null,
+        status_changed: newStatus !== order.status,
+        details: `Edited purchase order ${order.po_number || orderId} (total £${totalAmount.toFixed(2)})`,
     });
 
     return {
@@ -469,10 +520,25 @@ export const cancelPurchaseOrder = async (orderId, reason = '') => {
     const orderData = orderSnap.data();
     if (orderData.status === 'received') throw new Error('Cannot cancel a received order');
 
+    const actor = getCurrentActor();
     await updateDoc(orderRef, {
         status: 'cancelled',
         cancel_reason: reason,
+        status_changed_by: actor,
         updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'purchase_status_changed',
+        category: 'purchase',
+        module: 'purchase',
+        entity_type: 'purchase_order',
+        entity_id: orderId,
+        entity_label: orderData.po_number || orderId,
+        old_status: orderData.status,
+        new_status: 'cancelled',
+        status_changed: true,
+        details: `Cancelled purchase order ${orderData.po_number || orderId}${reason ? ` — Reason: ${reason}` : ''}`,
     });
 };
 

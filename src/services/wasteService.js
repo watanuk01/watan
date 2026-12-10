@@ -26,6 +26,7 @@ import { db } from '../firebase';
 import { adjustStock, consumeBatch } from './inventoryService';
 import { getRestaurantItem, adjustRestaurantStock } from './restaurantInventoryService';
 import { notifyWasteUpdated, notifyWasteDeleted } from './notificationService';
+import { logAuditEvent } from './auditService';
 
 // ─── COLLECTIONS ───
 const WASTE_EVENTS = 'waste_events';
@@ -137,6 +138,19 @@ export const logWasteEvent = async (data) => {
             console.error('Stock deduction failed (waste still logged):', err);
         }
     }
+
+    await logAuditEvent({
+        action: 'waste_logged',
+        category: 'waste',
+        module: 'waste',
+        entity_type: 'waste_event',
+        entity_id: ref.id,
+        entity_label: `${data.item_name || 'Item'} (${data.quantity} ${data.item_unit || ''})`,
+        new_status: 'active',
+        status_changed: true,
+        details: `Logged ${data.category || 'other'} waste at ${data.location_name || 'Central Kitchen'}`,
+        actor: data.submitted_by,
+    });
 
     return { id: ref.id, ...wasteDoc };
 };
@@ -252,6 +266,18 @@ export const updateWasteEvent = async (id, updates, reason, adminUser) => {
 
     await updateDoc(ref, updateFields);
 
+    await logAuditEvent({
+        action: 'waste_edited',
+        category: 'waste',
+        module: 'waste',
+        entity_type: 'waste_event',
+        entity_id: id,
+        entity_label: current.item_name || id,
+        details: `Edited waste event for ${current.item_name || id}${reason ? ` — Reason: ${reason}` : ''}`,
+        metadata: changes,
+        actor: adminUser,
+    });
+
     // Restore or deduct stock difference if quantity changed
     if (updates.quantity !== undefined && current.quantity !== newQty && current.item_id) {
         const qtyDifference = current.quantity - newQty; // Positive = wasted less (add to stock), Negative = wasted more (remove from stock)
@@ -305,6 +331,20 @@ export const deleteWasteEvent = async (id, reason, adminUser) => {
         status: 'deleted',
         updated_at: serverTimestamp(),
         audit_trail: [...(current.audit_trail || []), auditEntry],
+    });
+
+    await logAuditEvent({
+        action: 'waste_status_changed',
+        category: 'waste',
+        module: 'waste',
+        entity_type: 'waste_event',
+        entity_id: id,
+        entity_label: current.item_name || id,
+        old_status: current.status || 'active',
+        new_status: 'deleted',
+        status_changed: true,
+        details: `Deleted waste event for ${current.item_name || id}${reason ? ` — Reason: ${reason}` : ''}`,
+        actor: adminUser,
     });
 
     // Restore stock if waste was active

@@ -19,7 +19,7 @@ import '../orders/Orders.css';
 
 const OrderHistory = () => {
     const { currentUser, userProfile } = useAuth();
-    const isAdmin = userProfile?.role === 'admin' || userProfile?.role === 'central_kitchen';
+    const isAdmin = userProfile?.role === 'super_admin' || userProfile?.role === 'admin' || userProfile?.role === 'central_kitchen';
     const targetRestaurantId = isAdmin ? 'all' : (userProfile?.restaurant_id || currentUser?.uid);
 
     const [orders, setOrders] = useState([]);

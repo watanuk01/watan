@@ -6,13 +6,11 @@ import {
     MdDashboard,
     MdInventory2,
     MdShoppingCart,
-    MdRestaurant,
     MdLocalShipping,
     MdReceipt,
     MdDelete,
     MdStore,
     MdNotifications,
-    MdPeople,
     MdBarChart,
     MdSettings,
     MdMenuBook,
@@ -25,13 +23,83 @@ import {
     MdPool,
     MdSync,
     MdContentCut,
-    MdQrCodeScanner,
+    MdAdminPanelSettings,
+    MdFactCheck,
 } from 'react-icons/md';
 import { isSouthallBranch } from '../../router/ProtectedRoute';
 import './Sidebar.css';
 
+const CK_INVENTORY_SUBMENU = {
+    type: 'submenu', label: 'Inventory', icon: MdInventory2, key: 'inventory', moduleKey: 'inventory',
+    children: [
+        { label: 'Items Master', path: '/inventory/items' },
+        { label: 'Current Stock', path: '/inventory/stock' },
+        { label: 'Batches', path: '/inventory/batches' },
+        { label: 'Low Stock Alerts', path: '/inventory/low-stock' },
+        { label: 'Bulk Upload', path: '/inventory/bulk-upload' },
+    ],
+};
+
+const PURCHASE_SUBMENU = {
+    type: 'submenu', label: 'Purchase', icon: MdShoppingCart, key: 'purchase', moduleKey: 'purchase',
+    children: [
+        { label: 'Create Order', path: '/purchase/create' },
+        { label: 'Pending Orders', path: '/purchase/pending' },
+        { label: 'Purchase History', path: '/purchase/history' },
+        { label: 'Quick Purchase', path: '/purchase/quick' },
+        { label: 'Petty Cash History', path: '/purchase/petty-cash-history' },
+    ],
+};
+
+const PRODUCTION_SUBMENU = {
+    type: 'submenu', label: 'Production', icon: MdOutlineKitchen, key: 'production', moduleKey: 'production',
+    children: [
+        { label: 'Start Production', path: '/production/start' },
+        { label: 'In Progress', path: '/production/in-progress' },
+        { label: 'Production History', path: '/production/history' },
+        { label: 'Production Invoices', path: '/production/invoices' },
+    ],
+};
+
+const BUTCHERING_SUBMENU = {
+    type: 'submenu', label: 'Butchering', icon: MdContentCut, key: 'butchering', moduleKey: 'butchering',
+    children: [
+        { label: 'Butcher Dashboard', path: '/butchering/dashboard' },
+        { label: 'Cut Types Admin', path: '/butchering/cut-types' },
+        { label: 'Meat Purchase Order', path: '/butchering/purchase-order' },
+        { label: 'Butcher Inventory', path: '/butchering/inventory' },
+        { label: 'New Butchering Order', path: '/butchering/new' },
+        { label: 'Butchering History', path: '/butchering/history' },
+        { label: 'Batch Traceability & QR', path: '/traceability' },
+    ],
+};
+
+const ORDERS_SUBMENU = {
+    type: 'submenu', label: 'Orders', icon: MdReceipt, key: 'orders', moduleKey: 'orders',
+    children: [
+        { label: "Today's Orders", path: '/orders/today' },
+        { label: 'Undelivered Orders', path: '/orders/undelivered' },
+    ],
+};
+
+const DELIVERIES_SUBMENU = {
+    type: 'submenu', label: 'Deliveries', icon: MdLocalShipping, key: 'deliveries', moduleKey: 'deliveries',
+    children: [
+        { label: 'Delivery Management', path: '/deliveries/manage' },
+        { label: 'Delivery Analytics', path: '/deliveries/analytics' },
+    ],
+};
+
+const INVOICES_SUBMENU = {
+    type: 'submenu', label: 'Invoices', icon: MdReceipt, key: 'invoices', moduleKey: 'invoices',
+    children: [
+        { label: 'All Invoices', path: '/invoices/all' },
+        { label: 'Consolidated', path: '/invoices/consolidated' },
+    ],
+};
+
 const Sidebar = () => {
-    const { userProfile } = useAuth();
+    const { userProfile, canAccessModule } = useAuth();
     const {
         isCollapsed,
         isMobileOpen,
@@ -44,241 +112,204 @@ const Sidebar = () => {
     const location = useLocation();
     const role = userProfile?.role || 'admin';
 
-    const getNavItems = () => {
+    const getRawNavItems = () => {
         const isSouthall = isSouthallBranch(userProfile);
 
         switch (role) {
+            case 'super_admin':
             case 'admin':
             case 'ck_staff':
                 return [
-                    { type: 'item', label: 'Dashboard', icon: MdDashboard, path: '/dashboard' },
+                    { type: 'item', label: 'Dashboard', icon: MdDashboard, path: '/dashboard', moduleKey: 'dashboard' },
                     { type: 'divider' },
                     { type: 'section', label: 'Central Kitchen' },
-                    {
-                        type: 'submenu', label: 'Inventory', icon: MdInventory2, key: 'inventory',
-                        children: [
-                            { label: 'Items Master', path: '/inventory/items' },
-                            { label: 'Current Stock', path: '/inventory/stock' },
-                            { label: 'Batches', path: '/inventory/batches' },
-                            { label: 'Low Stock Alerts', path: '/inventory/low-stock' },
-                            { label: 'Bulk Upload', path: '/inventory/bulk-upload' },
-                        ]
-                    },
-                    {
-                        type: 'submenu', label: 'Purchase', icon: MdShoppingCart, key: 'purchase',
-                        children: [
-                            { label: 'Create Order', path: '/purchase/create' },
-                            { label: 'Pending Orders', path: '/purchase/pending' },
-                            { label: 'Purchase History', path: '/purchase/history' },
-                            { label: 'Quick Purchase', path: '/purchase/quick' },
-                            { label: 'Petty Cash History', path: '/purchase/petty-cash-history' },
-                        ]
-                    },
-                    {
-                        type: 'submenu', label: 'Production', icon: MdOutlineKitchen, key: 'production',
-                        children: [
-                            { label: 'Start Production', path: '/production/start' },
-                            { label: 'In Progress', path: '/production/in-progress' },
-                            { label: 'Production History', path: '/production/history' },
-                            { label: 'Production Invoices', path: '/production/invoices' },
-                        ]
-                    },
-                    {
-                        type: 'submenu', label: 'Butchering', icon: MdContentCut, key: 'butchering',
-                        children: [
-                            { label: 'Butcher Dashboard', path: '/butchering/dashboard' },
-                            { label: 'Cut Types Admin', path: '/butchering/cut-types' },
-                            { label: 'Meat Purchase Order', path: '/butchering/purchase-order' },
-                            { label: 'Butcher Inventory', path: '/butchering/inventory' },
-                            { label: 'New Butchering Order', path: '/butchering/new' },
-                            { label: 'Butchering History', path: '/butchering/history' },
-                            { label: 'Batch Traceability & QR', path: '/traceability' },
-                        ]
-                    },
-                    {
-                        type: 'submenu', label: 'Orders', icon: MdReceipt, key: 'orders',
-                        children: [
-                            { label: "Today's Orders", path: '/orders/today' },
-                            { label: 'Undelivered Orders', path: '/orders/undelivered' },
-                        ]
-                    },
-                    {
-                        type: 'submenu', label: 'Deliveries', icon: MdLocalShipping, key: 'deliveries',
-                        children: [
-                            { label: 'Delivery Management', path: '/deliveries/manage' },
-                            { label: 'Delivery Analytics', path: '/deliveries/analytics' },
-                        ]
-                    },
-                    {
-                        type: 'submenu', label: 'Invoices', icon: MdReceipt, key: 'invoices',
-                        children: [
-                            { label: 'All Invoices', path: '/invoices/all' },
-                            { label: 'Consolidated', path: '/invoices/consolidated' },
-                        ]
-                    },
-                    { type: 'item', label: 'Waste Management', icon: MdDelete, path: '/waste' },
+                    CK_INVENTORY_SUBMENU,
+                    PURCHASE_SUBMENU,
+                    PRODUCTION_SUBMENU,
+                    BUTCHERING_SUBMENU,
+                    ORDERS_SUBMENU,
+                    DELIVERIES_SUBMENU,
+                    INVOICES_SUBMENU,
+                    { type: 'item', label: 'Waste Management', icon: MdDelete, path: '/waste', moduleKey: 'waste' },
                     { type: 'divider' },
                     { type: 'section', label: 'Management' },
-                    { type: 'item', label: 'Restaurants', icon: MdStore, path: '/restaurants' },
-                    { type: 'item', label: 'Notifications', icon: MdNotifications, path: '/notifications' },
-                    ...(role === 'admin' ? [
-                        { type: 'item', label: 'User Management', icon: MdPeople, path: '/users' },
-                    ] : []),
-                    { type: 'item', label: 'Reports & Analytics', icon: MdBarChart, path: '/reports' },
-                    { type: 'item', label: 'Item Sales Report', icon: MdReceipt, path: '/reports/item-sales' },
-                    ...(role === 'admin' ? [
-                        { type: 'item', label: 'Settings', icon: MdSettings, path: '/settings' },
+                    { type: 'item', label: 'Restaurants', icon: MdStore, path: '/restaurants', moduleKey: 'restaurants' },
+                    { type: 'item', label: 'Notifications', icon: MdNotifications, path: '/notifications', moduleKey: 'notifications' },
+                    { type: 'item', label: 'Reports & Analytics', icon: MdBarChart, path: '/reports', moduleKey: 'reports' },
+                    { type: 'item', label: 'Item Sales Report', icon: MdReceipt, path: '/reports/item-sales', moduleKey: 'reports' },
+                    ...(role === 'super_admin' ? [
+                        { type: 'divider' },
+                        { type: 'section', label: 'Super Admin' },
+                        { type: 'item', label: 'User Access Control', icon: MdAdminPanelSettings, path: '/access-control', moduleKey: 'users' },
+                        { type: 'item', label: 'Audit Logs', icon: MdFactCheck, path: '/audit-logs', moduleKey: 'audit_logs' },
+                        { type: 'item', label: 'Settings', icon: MdSettings, path: '/settings', moduleKey: 'settings' },
                     ] : []),
                 ];
 
             case 'chef':
                 return [
                     { type: 'section', label: 'Central Kitchen' },
+                    CK_INVENTORY_SUBMENU,
+                    PURCHASE_SUBMENU,
                     {
-                        type: 'submenu', label: 'Inventory', icon: MdInventory2, key: 'inventory',
-                        children: [
-                            { label: 'Items Master', path: '/inventory/items' },
-                            { label: 'Current Stock', path: '/inventory/stock' },
-                            { label: 'Batches', path: '/inventory/batches' },
-                            { label: 'Low Stock Alerts', path: '/inventory/low-stock' },
-                            { label: 'Bulk Upload', path: '/inventory/bulk-upload' },
-                        ]
-                    },
-                    {
-                        type: 'submenu', label: 'Purchase', icon: MdShoppingCart, key: 'purchase',
-                        children: [
-                            { label: 'Create Order', path: '/purchase/create' },
-                            { label: 'Pending Orders', path: '/purchase/pending' },
-                            { label: 'Purchase History', path: '/purchase/history' },
-                            { label: 'Quick Purchase', path: '/purchase/quick' },
-                            { label: 'Petty Cash History', path: '/purchase/petty-cash-history' },
-                        ]
-                    },
-                    {
-                        type: 'submenu', label: 'Production', icon: MdOutlineKitchen, key: 'production',
+                        type: 'submenu', label: 'Production', icon: MdOutlineKitchen, key: 'production', moduleKey: 'production',
                         children: [
                             { label: 'Start Production', path: '/production/start' },
                             { label: 'In Progress', path: '/production/in-progress' },
                             { label: 'Production History', path: '/production/history' },
-                        ]
+                        ],
                     },
+                    BUTCHERING_SUBMENU,
+                    ORDERS_SUBMENU,
                     {
-                        type: 'submenu', label: 'Butchering', icon: MdContentCut, key: 'butchering',
-                        children: [
-                            { label: 'Butcher Dashboard', path: '/butchering/dashboard' },
-                            { label: 'Cut Types Admin', path: '/butchering/cut-types' },
-                            { label: 'Meat Purchase Order', path: '/butchering/purchase-order' },
-                            { label: 'Butcher Inventory', path: '/butchering/inventory' },
-                            { label: 'New Butchering Order', path: '/butchering/new' },
-                            { label: 'Butchering History', path: '/butchering/history' },
-                            { label: 'Batch Traceability & QR', path: '/traceability' },
-                        ]
-                    },
-                    {
-                        type: 'submenu', label: 'Orders', icon: MdReceipt, key: 'orders',
-                        children: [
-                            { label: "Today's Orders", path: '/orders/today' },
-                            { label: 'Undelivered Orders', path: '/orders/undelivered' },
-                        ]
-                    },
-                    {
-                        type: 'submenu', label: 'Deliveries', icon: MdLocalShipping, key: 'deliveries',
+                        type: 'submenu', label: 'Deliveries', icon: MdLocalShipping, key: 'deliveries', moduleKey: 'deliveries',
                         children: [
                             { label: 'Delivery Management', path: '/deliveries/manage' },
-                        ]
+                        ],
                     },
                     { type: 'divider' },
-                    { type: 'item', label: 'Notifications', icon: MdNotifications, path: '/notifications' },
+                    { type: 'item', label: 'Notifications', icon: MdNotifications, path: '/notifications', moduleKey: 'notifications' },
                 ];
 
             case 'butcher':
                 return [
-                    { type: 'item', label: 'Dashboard', icon: MdDashboard, path: '/butchering/dashboard' },
+                    { type: 'item', label: 'Dashboard', icon: MdDashboard, path: '/butchering/dashboard', moduleKey: 'dashboard' },
                     { type: 'divider' },
                     { type: 'section', label: 'Butchering Operations' },
-                    {
-                        type: 'submenu', label: 'Butchering', icon: MdContentCut, key: 'butchering',
-                        children: [
-                            { label: 'Butcher Dashboard', path: '/butchering/dashboard' },
-                            { label: 'Cut Types Admin', path: '/butchering/cut-types' },
-                            { label: 'Meat Purchase Order', path: '/butchering/purchase-order' },
-                            { label: 'Butcher Inventory', path: '/butchering/inventory' },
-                            { label: 'New Butchering Order', path: '/butchering/new' },
-                            { label: 'Butchering History', path: '/butchering/history' },
-                            { label: 'Batch Traceability & QR', path: '/traceability' },
-                        ]
-                    },
+                    BUTCHERING_SUBMENU,
                     { type: 'divider' },
                     { type: 'section', label: 'Analytics' },
-                    { type: 'item', label: 'Reports & Analytics', icon: MdBarChart, path: '/reports' },
+                    { type: 'item', label: 'Reports & Analytics', icon: MdBarChart, path: '/reports', moduleKey: 'reports' },
                 ];
 
             case 'restaurant_manager':
                 return [
                     ...(isSouthall ? [
-                        { type: 'item', label: 'Dashboard', icon: MdDashboard, path: '/restaurant/dashboard' },
+                        { type: 'item', label: 'Dashboard', icon: MdDashboard, path: '/restaurant/dashboard', moduleKey: 'dashboard' },
                     ] : []),
                     { type: 'divider' },
                     { type: 'section', label: 'Operations' },
-                    { type: 'item', label: 'Order from CK', icon: MdShoppingCart, path: '/restaurant/order' },
-                    { type: 'item', label: 'My Inventory', icon: MdInventory2, path: '/restaurant/inventory' },
-                    {
-                        type: 'submenu', label: 'Purchase', icon: MdShoppingCart, key: 'purchase',
-                        children: [
-                            { label: 'Create Order', path: '/purchase/create' },
-                            { label: 'Pending Orders', path: '/purchase/pending' },
-                            { label: 'Purchase History', path: '/purchase/history' },
-                            { label: 'Quick Purchase', path: '/purchase/quick' },
-                            { label: 'Petty Cash History', path: '/purchase/petty-cash-history' },
-                        ]
-                    },
-                    { type: 'item', label: 'Stock Transfers', icon: MdSync, path: '/restaurant/stock-transfers' },
-                    { type: 'item', label: 'Order History', icon: MdHistory, path: '/restaurant/orders' },
-                    { type: 'item', label: 'Waste Management', icon: MdDelete, path: '/waste' },
-                    { type: 'item', label: 'Menu Management', icon: MdMenuBook, path: '/restaurant/menu' },
-                    { type: 'item', label: 'EPOS Mapping', icon: MdSync, path: '/restaurant/epos-mapping' },
+                    { type: 'item', label: 'Order from CK', icon: MdShoppingCart, path: '/restaurant/order', moduleKey: 'restaurant_operations' },
+                    { type: 'item', label: 'My Inventory', icon: MdInventory2, path: '/restaurant/inventory', moduleKey: 'restaurant_operations' },
+                    PURCHASE_SUBMENU,
+                    { type: 'item', label: 'Stock Transfers', icon: MdSync, path: '/restaurant/stock-transfers', moduleKey: 'restaurant_operations' },
+                    { type: 'item', label: 'Order History', icon: MdHistory, path: '/restaurant/orders', moduleKey: 'restaurant_operations' },
+                    { type: 'item', label: 'Waste Management', icon: MdDelete, path: '/waste', moduleKey: 'waste' },
+                    { type: 'item', label: 'Menu Management', icon: MdMenuBook, path: '/restaurant/menu', moduleKey: 'restaurant_menu' },
+                    { type: 'item', label: 'EPOS Mapping', icon: MdSync, path: '/restaurant/epos-mapping', moduleKey: 'restaurant_epos' },
                     { type: 'divider' },
-                    { type: 'item', label: 'Notifications', icon: MdNotifications, path: '/notifications' },
+                    { type: 'item', label: 'Notifications', icon: MdNotifications, path: '/notifications', moduleKey: 'notifications' },
                 ];
 
             case 'restaurant_manager_non_managed':
                 return [
                     ...(isSouthall ? [
-                        { type: 'item', label: 'Dashboard', icon: MdDashboard, path: '/restaurant/dashboard' },
+                        { type: 'item', label: 'Dashboard', icon: MdDashboard, path: '/restaurant/dashboard', moduleKey: 'dashboard' },
                     ] : []),
                     { type: 'divider' },
                     { type: 'section', label: 'Operations' },
-                    { type: 'item', label: 'Order from CK', icon: MdShoppingCart, path: '/restaurant/order' },
-                    { type: 'item', label: 'My Inventory', icon: MdInventory2, path: '/restaurant/inventory' },
-                    {
-                        type: 'submenu', label: 'Purchase', icon: MdShoppingCart, key: 'purchase',
-                        children: [
-                            { label: 'Create Order', path: '/purchase/create' },
-                            { label: 'Pending Orders', path: '/purchase/pending' },
-                            { label: 'Purchase History', path: '/purchase/history' },
-                            { label: 'Quick Purchase', path: '/purchase/quick' },
-                            { label: 'Petty Cash History', path: '/purchase/petty-cash-history' },
-                        ]
-                    },
-                    { type: 'item', label: 'Stock Transfers', icon: MdSync, path: '/restaurant/stock-transfers' },
-                    { type: 'item', label: 'Order History', icon: MdHistory, path: '/restaurant/orders' },
-                    { type: 'item', label: 'Waste Management', icon: MdDelete, path: '/waste' },
+                    { type: 'item', label: 'Order from CK', icon: MdShoppingCart, path: '/restaurant/order', moduleKey: 'restaurant_operations' },
+                    { type: 'item', label: 'My Inventory', icon: MdInventory2, path: '/restaurant/inventory', moduleKey: 'restaurant_operations' },
+                    PURCHASE_SUBMENU,
+                    { type: 'item', label: 'Stock Transfers', icon: MdSync, path: '/restaurant/stock-transfers', moduleKey: 'restaurant_operations' },
+                    { type: 'item', label: 'Order History', icon: MdHistory, path: '/restaurant/orders', moduleKey: 'restaurant_operations' },
+                    { type: 'item', label: 'Waste Management', icon: MdDelete, path: '/waste', moduleKey: 'waste' },
                     { type: 'divider' },
-                    { type: 'item', label: 'Notifications', icon: MdNotifications, path: '/notifications' },
+                    { type: 'item', label: 'Notifications', icon: MdNotifications, path: '/notifications', moduleKey: 'notifications' },
                 ];
 
             case 'delivery_partner':
                 return [
-                    { type: 'item', label: 'My Deliveries', icon: MdLocalShipping, path: '/delivery/dashboard' },
-                    { type: 'item', label: 'Order Pool', icon: MdPool, path: '/delivery/pool' },
-                    { type: 'item', label: 'Delivery History', icon: MdHistory, path: '/delivery/history' },
+                    { type: 'item', label: 'My Deliveries', icon: MdLocalShipping, path: '/delivery/dashboard', moduleKey: 'delivery_portal' },
+                    { type: 'item', label: 'Order Pool', icon: MdPool, path: '/delivery/pool', moduleKey: 'delivery_portal' },
+                    { type: 'item', label: 'Delivery History', icon: MdHistory, path: '/delivery/history', moduleKey: 'delivery_portal' },
                     { type: 'divider' },
-                    { type: 'item', label: 'Notifications', icon: MdNotifications, path: '/notifications' },
+                    { type: 'item', label: 'Notifications', icon: MdNotifications, path: '/notifications', moduleKey: 'notifications' },
                 ];
 
             default:
-                return [];
+                // Custom / unknown role: populate based on assigned modules
+                return [
+                    { type: 'item', label: 'Dashboard', icon: MdDashboard, path: '/dashboard', moduleKey: 'dashboard' },
+                    CK_INVENTORY_SUBMENU,
+                    PURCHASE_SUBMENU,
+                    PRODUCTION_SUBMENU,
+                    BUTCHERING_SUBMENU,
+                    ORDERS_SUBMENU,
+                    DELIVERIES_SUBMENU,
+                    INVOICES_SUBMENU,
+                    { type: 'item', label: 'Waste Management', icon: MdDelete, path: '/waste', moduleKey: 'waste' },
+                    { type: 'item', label: 'Restaurants', icon: MdStore, path: '/restaurants', moduleKey: 'restaurants' },
+                    { type: 'item', label: 'Notifications', icon: MdNotifications, path: '/notifications', moduleKey: 'notifications' },
+                    { type: 'item', label: 'Reports & Analytics', icon: MdBarChart, path: '/reports', moduleKey: 'reports' },
+                    { type: 'item', label: 'Order from CK', icon: MdShoppingCart, path: '/restaurant/order', moduleKey: 'restaurant_operations' },
+                    { type: 'item', label: 'My Inventory', icon: MdInventory2, path: '/restaurant/inventory', moduleKey: 'restaurant_operations' },
+                    { type: 'item', label: 'Stock Transfers', icon: MdSync, path: '/restaurant/stock-transfers', moduleKey: 'restaurant_operations' },
+                    { type: 'item', label: 'Order History', icon: MdHistory, path: '/restaurant/orders', moduleKey: 'restaurant_operations' },
+                    { type: 'item', label: 'Menu Management', icon: MdMenuBook, path: '/restaurant/menu', moduleKey: 'restaurant_menu' },
+                    { type: 'item', label: 'EPOS Mapping', icon: MdSync, path: '/restaurant/epos-mapping', moduleKey: 'restaurant_epos' },
+                    { type: 'item', label: 'My Deliveries', icon: MdLocalShipping, path: '/delivery/dashboard', moduleKey: 'delivery_portal' },
+                    { type: 'item', label: 'Order Pool', icon: MdPool, path: '/delivery/pool', moduleKey: 'delivery_portal' },
+                    { type: 'item', label: 'Delivery History', icon: MdHistory, path: '/delivery/history', moduleKey: 'delivery_portal' },
+                ];
         }
+    };
+
+    const getNavItems = () => {
+        const rawItems = getRawNavItems();
+        const presentModules = new Set(rawItems.map(i => i.moduleKey).filter(Boolean));
+
+        // Extra modules granted dynamically via User Access Control for non-default roles
+        const extraModuleDefs = [
+            { type: 'item', label: 'Dashboard', icon: MdDashboard, path: '/dashboard', moduleKey: 'dashboard' },
+            CK_INVENTORY_SUBMENU,
+            PURCHASE_SUBMENU,
+            PRODUCTION_SUBMENU,
+            BUTCHERING_SUBMENU,
+            ORDERS_SUBMENU,
+            DELIVERIES_SUBMENU,
+            INVOICES_SUBMENU,
+            { type: 'item', label: 'Waste Management', icon: MdDelete, path: '/waste', moduleKey: 'waste' },
+            { type: 'item', label: 'Restaurants', icon: MdStore, path: '/restaurants', moduleKey: 'restaurants' },
+            { type: 'item', label: 'Reports & Analytics', icon: MdBarChart, path: '/reports', moduleKey: 'reports' },
+            { type: 'item', label: 'Notifications', icon: MdNotifications, path: '/notifications', moduleKey: 'notifications' },
+            { type: 'item', label: 'Order from CK', icon: MdShoppingCart, path: '/restaurant/order', moduleKey: 'restaurant_operations' },
+            { type: 'item', label: 'Menu Management', icon: MdMenuBook, path: '/restaurant/menu', moduleKey: 'restaurant_menu' },
+            { type: 'item', label: 'EPOS Mapping', icon: MdSync, path: '/restaurant/epos-mapping', moduleKey: 'restaurant_epos' },
+            { type: 'item', label: 'Delivery Portal', icon: MdLocalShipping, path: '/delivery/dashboard', moduleKey: 'delivery_portal' },
+        ];
+
+        const extraItems = extraModuleDefs.filter(
+            def => !presentModules.has(def.moduleKey) && canAccessModule(def.moduleKey)
+        );
+
+        const combined = extraItems.length > 0
+            ? [...rawItems, { type: 'divider' }, { type: 'section', label: 'Assigned Access' }, ...extraItems]
+            : rawItems;
+
+        // Filter out items disabled in access control, then strip orphan dividers/section headers
+        const filtered = combined.filter(item => {
+            if (!item.moduleKey) return true;
+            return canAccessModule(item.moduleKey);
+        });
+
+        const cleaned = [];
+        for (let i = 0; i < filtered.length; i++) {
+            const item = filtered[i];
+            if (item.type === 'section') {
+                const next = filtered[i + 1];
+                if (!next || next.type === 'divider' || next.type === 'section') continue;
+            }
+            if (item.type === 'divider') {
+                if (cleaned.length === 0) continue;
+                if (cleaned[cleaned.length - 1].type === 'divider') continue;
+            }
+            cleaned.push(item);
+        }
+        while (cleaned.length > 0 && cleaned[cleaned.length - 1].type === 'divider') {
+            cleaned.pop();
+        }
+        return cleaned;
     };
 
     const isSubmenuActive = (children) => {
