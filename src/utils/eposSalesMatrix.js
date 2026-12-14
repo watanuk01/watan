@@ -32,11 +32,27 @@ export function buildEposSalesMatrix(filteredEvents, menuItems, inventoryItems) 
     const menuItemByName = {};
     for (const mi of menuItems) menuItemByName[(mi.name || '').toLowerCase()] = mi;
 
-    // inventoryMap: item_id → inventory_item
+    // inventoryMap: item_id → aggregated inventory_item (sums stock across restaurants in All-Restaurants view)
     const inventoryById = {};
+    const seenInvDocIds = new Set();
     for (const inv of inventoryItems) {
-        if (inv.item_id) inventoryById[inv.item_id] = inv;
-        inventoryById[inv.id] = inv; // also index by doc id as fallback
+        if (!inv?.id || seenInvDocIds.has(inv.id)) continue;
+        seenInvDocIds.add(inv.id);
+
+        inventoryById[inv.id] = inv;
+        if (inv.item_id) {
+            if (!inventoryById[inv.item_id]) {
+                inventoryById[inv.item_id] = { ...inv };
+            } else {
+                const prev = inventoryById[inv.item_id];
+                inventoryById[inv.item_id] = {
+                    ...prev,
+                    current_stock: Math.round(((Number(prev.current_stock) || 0) + (Number(inv.current_stock) || 0)) * 1000) / 1000,
+                    cost_price: prev.cost_price || inv.cost_price || 0,
+                    selling_price: prev.selling_price || inv.selling_price || 0,
+                };
+            }
+        }
     }
 
     // ── Aggregate: menu-item-level sales ───────────────────────────────────

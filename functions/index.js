@@ -868,16 +868,28 @@ exports.eposWebhook = onRequest({
         return;
     }
 
-    // ── 3. Idempotency Check ──
-    try {
-        const dupSnap = await db.collection('epos_events')
-            .where('restaurant_id', '==', restaurantId)
-            .where('epos_order_id', '==', String(eposOrderId))
-            .limit(1)
-            .get();
+    // ── 3 & 4. Atomic Idempotency Check + Store Raw Event ──
+    const safeOrderId = String(eposOrderId).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const eventDocId = `${restaurantId}__${safeOrderId}`;
+    const eventRef = db.collection('epos_events').doc(eventDocId);
 
-        if (!dupSnap.empty) {
-            const existing = dupSnap.docs[0].data();
+    try {
+        // Check legacy random-ID docs as well as deterministic doc ID
+        const [deterministicSnap, dupSnap] = await Promise.all([
+            eventRef.get(),
+            db.collection('epos_events')
+                .where('restaurant_id', '==', restaurantId)
+                .where('epos_order_id', '==', String(eposOrderId))
+                .limit(1)
+                .get(),
+        ]);
+
+        const existingSnap = deterministicSnap.exists
+            ? deterministicSnap
+            : (!dupSnap.empty ? dupSnap.docs[0] : null);
+
+        if (existingSnap) {
+            const existing = existingSnap.data();
             console.log(`Duplicate EPOS event skipped: ${eposOrderId} for ${restaurantName}`);
             res.status(200).json({
                 success: true,
@@ -888,17 +900,28 @@ exports.eposWebhook = onRequest({
             return;
         }
     } catch (err) {
-        console.warn('Idempotency check failed, proceeding:', err.message);
+        console.warn('Idempotency check failed, proceeding with atomic create:', err.message);
     }
 
-    // ── 4. Store the Raw Event ──
-    const eventRef = db.collection('epos_events').doc();
-    const normalizedItems = lineItems.map(li => ({
+    const rawNormalizedItems = lineItems.map(li => ({
         epos_item_id: String(li.epos_item_id || li.item_id || li.id || ''),
         epos_item_name: li.epos_item_name || li.item_name || li.name || 'Unknown',
         portion: li.portion || li.size || null,
         quantity: Number(li.quantity || li.qty) || 1,
     }));
+
+    // Coalesce identical (epos_item_id + portion) lines on the same receipt so we never
+    // run duplicate concurrent deductions for the same item on one order.
+    const coalescedMap = new Map();
+    for (const li of rawNormalizedItems) {
+        const key = `${li.epos_item_id}::${(li.portion || '').toLowerCase().trim()}`;
+        if (!coalescedMap.has(key)) {
+            coalescedMap.set(key, { ...li });
+        } else {
+            coalescedMap.get(key).quantity += li.quantity;
+        }
+    }
+    const normalizedItems = Array.from(coalescedMap.values());
 
     const eventData = {
         restaurant_id: restaurantId,
@@ -907,7 +930,7 @@ exports.eposWebhook = onRequest({
         epos_event_type: payload.event_type || 'order_completed',
         order_date: payload.order_date || payload.orderDate || new Date().toISOString(),
         order_total: Number(payload.order_total || payload.orderTotal) || 0,
-        line_items: normalizedItems,
+        line_items: rawNormalizedItems,
         raw_payload: payload,
         processing_status: 'pending',
         processing_result: null,
@@ -916,7 +939,23 @@ exports.eposWebhook = onRequest({
         processed_at: null,
     };
 
-    await eventRef.set(eventData);
+    try {
+        await eventRef.create(eventData);
+    } catch (createErr) {
+        // gRPC ALREADY_EXISTS (code 6) means a concurrent request just created it
+        if (createErr.code === 6 || /already exists/i.test(createErr.message || '')) {
+            console.log(`Concurrent duplicate EPOS event skipped: ${eposOrderId} for ${restaurantName}`);
+            const snap = await eventRef.get();
+            res.status(200).json({
+                success: true,
+                message: 'Duplicate event — already processed.',
+                epos_order_id: eposOrderId,
+                processing_status: snap.exists ? snap.data().processing_status : 'pending',
+            });
+            return;
+        }
+        throw createErr;
+    }
 
     // ── 5. Process Each Line Item ──
     const results = [];
@@ -939,6 +978,8 @@ exports.eposWebhook = onRequest({
                 results.push({
                     epos_item_id: item.epos_item_id,
                     epos_item_name: item.epos_item_name,
+                    portion: item.portion || null,
+                    quantity_sold: item.quantity,
                     status: 'unmapped',
                     message: 'No mapping found. Item stored for admin mapping.',
                 });
@@ -1082,14 +1123,28 @@ exports.eposWebhook = onRequest({
                 const requiredQty = Math.round(totalQty * 1000) / 1000;
                 if (requiredQty <= 0) continue;
 
-                // Find the ingredient in restaurant_inventory
+                // Find the ingredient in restaurant_inventory (by item_id, with safe exact-name fallback if item_id missing)
+                let invDoc = null;
                 const invSnap = await db.collection('restaurant_inventory')
                     .where('restaurant_id', '==', restaurantId)
                     .where('item_id', '==', item_id)
                     .limit(1)
                     .get();
 
-                if (invSnap.empty) {
+                if (!invSnap.empty) {
+                    invDoc = invSnap.docs[0];
+                } else if (item_name) {
+                    const byNameSnap = await db.collection('restaurant_inventory')
+                        .where('restaurant_id', '==', restaurantId)
+                        .where('item_name', '==', item_name)
+                        .get();
+                    const candidates = byNameSnap.docs.filter(d => !d.data().item_id);
+                    if (candidates.length === 1) {
+                        invDoc = candidates[0];
+                    }
+                }
+
+                if (!invDoc) {
                     deductions.push({
                         item_id, item_name, required: requiredQty,
                         unit: master_unit, status: 'not_in_inventory',
@@ -1097,15 +1152,23 @@ exports.eposWebhook = onRequest({
                     continue;
                 }
 
-                const invDoc = invSnap.docs[0];
-                const invData = invDoc.data();
-                const currentStock = invData.current_stock || 0;
-                const newStock = Math.max(0, currentStock - requiredQty);
-
-                await invDoc.ref.update({
-                    current_stock: newStock,
-                    last_updated: admin.firestore.FieldValue.serverTimestamp(),
+                const txResult = await db.runTransaction(async (tx) => {
+                    const freshSnap = await tx.get(invDoc.ref);
+                    const invData = freshSnap.data() || {};
+                    const currentStock = Number(invData.current_stock || 0);
+                    const newStock = Math.round(Math.max(0, currentStock - requiredQty) * 1000) / 1000;
+                    const patch = {
+                        current_stock: newStock,
+                        last_updated: admin.firestore.FieldValue.serverTimestamp(),
+                    };
+                    if (!invData.item_id && item_id) {
+                        patch.item_id = item_id;
+                    }
+                    tx.update(invDoc.ref, patch);
+                    return { invData, currentStock, newStock };
                 });
+
+                const { invData, currentStock, newStock } = txResult;
 
                 deductions.push({
                     item_id, item_name,
@@ -1268,10 +1331,14 @@ exports.reprocessAfterMapping = onCall({ maxInstances: 5 }, async (request) => {
         let modified = false;
 
         const updatedResults = [];
+        const matchingLineItems = (event.line_items || []).filter(li => li.epos_item_id === epos_item_id);
+        let unmappedMatchIdx = 0;
+
         for (const r of results) {
             if (r.status === 'unmapped' && r.epos_item_id === epos_item_id) {
-                const lineItem = (event.line_items || []).find(li => li.epos_item_id === epos_item_id);
-                const qty = lineItem?.quantity || 1;
+                const matchedLi = matchingLineItems[unmappedMatchIdx] || matchingLineItems[0];
+                unmappedMatchIdx++;
+                const qty = Number(r.quantity_sold ?? matchedLi?.quantity ?? 1);
 
                 // Recursively collect deduplicated ingredients (same as webhook handler)
                 const reprocessIngMap = {};
@@ -1309,22 +1376,38 @@ exports.reprocessAfterMapping = onCall({ maxInstances: 5 }, async (request) => {
                     const requiredQty = Math.round(totalQty * 1000) / 1000;
                     if (requiredQty <= 0) continue;
 
+                    let invDoc = null;
                     const invSnap = await db.collection('restaurant_inventory')
                         .where('restaurant_id', '==', restaurant_id)
                         .where('item_id', '==', item_id).limit(1).get();
 
-                    if (invSnap.empty) {
+                    if (!invSnap.empty) {
+                        invDoc = invSnap.docs[0];
+                    } else if (item_name) {
+                        const byNameSnap = await db.collection('restaurant_inventory')
+                            .where('restaurant_id', '==', restaurant_id)
+                            .where('item_name', '==', item_name).get();
+                        const candidates = byNameSnap.docs.filter(d => !d.data().item_id);
+                        if (candidates.length === 1) invDoc = candidates[0];
+                    }
+
+                    if (!invDoc) {
                         deductions.push({ item_id, item_name, required: requiredQty, unit: master_unit, status: 'not_in_inventory' });
                         continue;
                     }
 
-                    const invDoc = invSnap.docs[0];
-                    const invData = invDoc.data();
-                    const currentStock = invData.current_stock || 0;
-                    const newStock = Math.max(0, currentStock - requiredQty);
-                    await invDoc.ref.update({
-                        current_stock: newStock,
-                        last_updated: admin.firestore.FieldValue.serverTimestamp(),
+                    const { invData, currentStock, newStock } = await db.runTransaction(async (tx) => {
+                        const freshSnap = await tx.get(invDoc.ref);
+                        const data = freshSnap.data() || {};
+                        const curr = Number(data.current_stock || 0);
+                        const next = Math.round(Math.max(0, curr - requiredQty) * 1000) / 1000;
+                        const patch = {
+                            current_stock: next,
+                            last_updated: admin.firestore.FieldValue.serverTimestamp(),
+                        };
+                        if (!data.item_id && item_id) patch.item_id = item_id;
+                        tx.update(invDoc.ref, patch);
+                        return { invData: data, currentStock: curr, newStock: next };
                     });
 
                     deductions.push({
@@ -1400,6 +1483,36 @@ exports.eposReprocessEvent = onCall({ maxInstances: 5 }, async (request) => {
     const eventSnap = await db.collection('epos_events').doc(eventId).get();
     if (!eventSnap.exists) throw new HttpsError('not-found', 'EPOS event not found');
 
+    const eventData = eventSnap.data() || {};
+    const restaurantId = eventData.restaurant_id;
+
+    // Reverse any prior deductions on this event so reprocessing cannot double-deduct stock
+    if (restaurantId && eventData.processing_result?.results?.length) {
+        for (const r of eventData.processing_result.results) {
+            for (const d of (r.deductions || [])) {
+                if (!d.item_id || (d.status !== 'deducted' && d.status !== 'depleted')) continue;
+                const restoreQty = Number(d.required || 0);
+                if (restoreQty <= 0) continue;
+                const invSnap = await db.collection('restaurant_inventory')
+                    .where('restaurant_id', '==', restaurantId)
+                    .where('item_id', '==', d.item_id)
+                    .limit(1)
+                    .get();
+                if (!invSnap.empty) {
+                    const invRef = invSnap.docs[0].ref;
+                    await db.runTransaction(async (tx) => {
+                        const fresh = await tx.get(invRef);
+                        const curr = Number(fresh.data()?.current_stock || 0);
+                        tx.update(invRef, {
+                            current_stock: Math.round((curr + restoreQty) * 1000) / 1000,
+                            last_updated: admin.firestore.FieldValue.serverTimestamp(),
+                        });
+                    });
+                }
+            }
+        }
+    }
+
     // Reset status so it can be re-evaluated
     await eventSnap.ref.update({
         processing_status: 'pending',
@@ -1408,7 +1521,7 @@ exports.eposReprocessEvent = onCall({ maxInstances: 5 }, async (request) => {
         processed_at: null,
     });
 
-    return { success: true, message: 'Event reset to pending.' };
+    return { success: true, message: 'Event stock reversed and reset to pending.' };
 });
 
 // ═══════════════════════════════════════════════════════

@@ -23,6 +23,7 @@ import {
     writeBatch,
     increment,
     arrayUnion,
+    runTransaction,
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { logAuditEvent, getCurrentActor } from './auditService';
@@ -600,7 +601,9 @@ export const createButcheringOrder = async (orderData) => {
         throw new Error('Source batch and at least one cut output are required');
     }
 
-    const availableWeight = Number(sourceBatch.remaining_weight_kg ?? sourceBatch.quantity ?? sourceBatch.weight_kg ?? sourceBatch.initial_quantity) || 0;
+    const liveParentSnap = await getDoc(doc(db, BATCHES, sourceBatch.id));
+    const liveParent = liveParentSnap.exists() ? { id: liveParentSnap.id, ...liveParentSnap.data() } : sourceBatch;
+    const availableWeight = Number(liveParent.remaining_weight_kg ?? liveParent.quantity ?? liveParent.weight_kg ?? liveParent.initial_quantity) || 0;
     const inputWeight = Math.round((Number(processing_weight_kg ?? availableWeight) || 0) * 100) / 100;
     const totalOutputWeight = Math.round(cuts.filter(c => !c.is_waste).reduce((sum, c) => sum + (Number(c.weight_kg) || 0), 0) * 100) / 100;
     const wasteWeight = Math.round(cuts.filter(c => c.is_waste).reduce((sum, c) => sum + (Number(c.weight_kg) || 0), 0) * 100) / 100;
@@ -610,10 +613,10 @@ export const createButcheringOrder = async (orderData) => {
     if (inputWeight <= 0 || inputWeight > availableWeight + 0.001) throw new Error('Processing weight must be within the available batch weight');
     if (totalProcessed <= 0 || totalProcessed > inputWeight + 0.05) throw new Error('Cut outputs cannot exceed the processing weight');
 
-    // Generate Butchering Order Number e.g. BUT-260807-001
+    // Generate unique Butchering Order Number e.g. BUT-260807-K9A101
     const dateCode = new Date().toISOString().substring(2, 10).replace(/-/g, '');
-    const randomSeq = Math.floor(100 + Math.random() * 900);
-    const orderNo = `BUT-${dateCode}-${randomSeq}`;
+    const uniqueSeq = `${Date.now().toString(36).slice(-3).toUpperCase()}${Math.floor(100 + Math.random() * 900)}`;
+    const orderNo = `BUT-${dateCode}-${uniqueSeq}`;
 
     const batchRef = writeBatch(db);
 
@@ -677,7 +680,7 @@ export const createButcheringOrder = async (orderData) => {
         const cut = cuts[i];
         const childRef = doc(collection(db, BATCHES));
         const cutCode = (cut.cut_name || 'CUT').replace(/[^a-zA-Z0-9]/g, '').substring(0, 4).toUpperCase();
-        const childBatchNo = cut.child_batch_no || `${parentBatchNo}-${cutCode}-${i + 1}`;
+        const childBatchNo = cut.child_batch_no || `${parentBatchNo}-${cutCode}-${uniqueSeq}-${i + 1}`;
 
         const expiryDate = new Date();
         expiryDate.setDate(expiryDate.getDate() + (Number(cut.shelf_life_days) || 5));
@@ -1777,53 +1780,18 @@ export const mapCutToCKInventory = async ({ cutBatch, destinationItem, transferW
         throw new Error('Valid destination CK inventory item is required');
     }
 
-    const availableWeight = Number(cutBatch.remaining_qty ?? cutBatch.remaining_weight_kg ?? cutBatch.quantity) || 0;
     const transferQty = Number(transferWeightKg);
 
     if (isNaN(transferQty) || transferQty <= 0) {
         throw new Error('Transfer amount must be greater than 0 kg');
     }
-    if (transferQty > availableWeight + 0.001) {
-        throw new Error(`Transfer amount (${transferQty.toFixed(2)} kg) exceeds available cut weight (${availableWeight.toFixed(2)} kg)`);
-    }
 
-    const newRemaining = Math.max(0, Math.round((availableWeight - transferQty) * 100) / 100);
-    const isFullyDepleted = newRemaining <= 0.001;
-
-    const bRef = writeBatch(db);
-
-    // 1. Update source cut batch
     const sourceDocRef = doc(db, BATCHES, cutBatch.id);
-    const existingTransfers = Array.isArray(cutBatch.mapped_transfers) ? cutBatch.mapped_transfers : [];
-    const transferRecord = {
-        transferred_at: new Date().toISOString(),
-        transfer_kg: transferQty,
-        destination_item_id: destinationItem.id,
-        destination_item_name: destinationItem.name,
-        destination_item_sku: destinationItem.sku || '',
-        notes: notes || '',
-    };
-
-    bRef.update(sourceDocRef, {
-        remaining_qty: newRemaining,
-        remaining_weight_kg: newRemaining,
-        status: isFullyDepleted ? 'mapped_to_ck' : (cutBatch.status || 'available'),
-        mapped_transfers: [...existingTransfers, transferRecord],
-        last_mapped_at: serverTimestamp(),
-        updated_at: serverTimestamp(),
-    });
-
-    // 2. Increment destination item current_stock
     const destItemDocRef = doc(db, ITEMS, destinationItem.id);
-    bRef.update(destItemDocRef, {
-        current_stock: increment(transferQty),
-        updated_at: serverTimestamp(),
-    });
-
-    // 3. Create traceable CK inventory batch
     const newCkBatchRef = doc(collection(db, BATCHES));
-    const baseCode = (cutBatch.batch_number || cutBatch.id).replace(/-CK$/, '');
-    const ckBatchNo = `${baseCode}-CK`;
+    const baseCode = (cutBatch.batch_number || cutBatch.id).replace(/-CK(-[A-Z0-9]+)?$/, '');
+    const ckSuffix = `${Date.now().toString(36).slice(-3).toUpperCase()}${Math.floor(10 + Math.random() * 90)}`;
+    const ckBatchNo = `${baseCode}-CK-${ckSuffix}`;
 
     // Calculate expiry date if date object / string
     let expiryDateValue = null;
@@ -1838,49 +1806,85 @@ export const mapCutToCKInventory = async ({ cutBatch, destinationItem, transferW
         expiryDateValue = exp.toISOString().substring(0, 10);
     }
 
-        const resolvedCost = Number(cutBatch.cost_price ?? cutBatch.unit_price ?? destinationItem.cost_price ?? 0);
+    const resolvedCost = Number(cutBatch.cost_price ?? cutBatch.unit_price ?? destinationItem.cost_price ?? 0);
 
-        const ckBatchData = {
-        batch_number: ckBatchNo,
-        item_id: destinationItem.id,
-        item_name: destinationItem.name,
-        item_type: destinationItem.item_type || 'raw_meat',
-        category: destinationItem.category_name || 'Raw Meat',
-        cut_name: cutBatch.cut_name || cutBatch.item_name || destinationItem.name,
-        quantity: transferQty,
-        remaining_qty: transferQty,
-        remaining_weight_kg: transferQty,
-        unit: destinationItem.unit || 'kg',
-        cost_price: resolvedCost,
-        unit_price: resolvedCost,
-        vendor_name: cutBatch.vendor_name || cutBatch.supplier || 'Central Kitchen Butcher',
-        supplier: cutBatch.supplier || cutBatch.vendor_name || 'Central Kitchen Butcher',
-        parent_batch_id: cutBatch.id,
-        parent_batch_no: cutBatch.batch_number || cutBatch.id,
-        source: 'butcher_cut_mapping',
-        source_ref: cutBatch.batch_number || cutBatch.id,
-        is_cut: true,
-        is_butcher_inventory: false, // CK inventory item
-        status: 'available',
-        expiry_date: expiryDateValue,
-        manufactured_date: new Date().toISOString().substring(0, 10),
-        received_at: cutBatch.received_at || new Date().toISOString(),
-        qr_code_data: cutBatch.qr_code_data || '',
-        notes: notes || `Mapped from cut meat batch ${cutBatch.batch_number || cutBatch.id} (${cutBatch.cut_name || ''})`,
-        created_at: serverTimestamp(),
-    };
+    const txResult = await runTransaction(db, async (tx) => {
+        const sourceSnap = await tx.get(sourceDocRef);
+        if (!sourceSnap.exists()) throw new Error('Source cut batch not found');
+        const liveCut = sourceSnap.data();
+        const availableWeight = Number(liveCut.remaining_qty ?? liveCut.remaining_weight_kg ?? liveCut.quantity) || 0;
 
-    bRef.set(newCkBatchRef, ckBatchData);
+        if (transferQty > availableWeight + 0.001) {
+            throw new Error(`Transfer amount (${transferQty.toFixed(2)} kg) exceeds available cut weight (${availableWeight.toFixed(2)} kg)`);
+        }
 
-    // If destination item in inventory_items had 0 cost, update it with the true vendor cost
-    if ((!destinationItem.cost_price || destinationItem.cost_price === 0) && resolvedCost > 0) {
-        bRef.update(destItemDocRef, {
-            cost_price: resolvedCost,
+        const newRemaining = Math.max(0, Math.round((availableWeight - transferQty) * 100) / 100);
+        const isFullyDepleted = newRemaining <= 0.001;
+        const existingTransfers = Array.isArray(liveCut.mapped_transfers) ? liveCut.mapped_transfers : [];
+        const transferRecord = {
+            transferred_at: new Date().toISOString(),
+            transfer_kg: transferQty,
+            destination_item_id: destinationItem.id,
+            destination_item_name: destinationItem.name,
+            destination_item_sku: destinationItem.sku || '',
+            notes: notes || '',
+        };
+
+        tx.update(sourceDocRef, {
+            remaining_qty: newRemaining,
+            remaining_weight_kg: newRemaining,
+            status: isFullyDepleted ? 'mapped_to_ck' : (liveCut.status || 'available'),
+            mapped_transfers: [...existingTransfers, transferRecord],
+            last_mapped_at: serverTimestamp(),
             updated_at: serverTimestamp(),
         });
-    }
 
-    await bRef.commit();
+        tx.update(destItemDocRef, {
+            current_stock: increment(transferQty),
+            updated_at: serverTimestamp(),
+        });
+
+        const ckBatchData = {
+            batch_number: ckBatchNo,
+            item_id: destinationItem.id,
+            item_name: destinationItem.name,
+            item_type: destinationItem.item_type || 'raw_meat',
+            category: destinationItem.category_name || 'Raw Meat',
+            cut_name: cutBatch.cut_name || cutBatch.item_name || destinationItem.name,
+            quantity: transferQty,
+            remaining_qty: transferQty,
+            remaining_weight_kg: transferQty,
+            unit: destinationItem.unit || 'kg',
+            cost_price: resolvedCost,
+            unit_price: resolvedCost,
+            vendor_name: cutBatch.vendor_name || cutBatch.supplier || 'Central Kitchen Butcher',
+            supplier: cutBatch.supplier || cutBatch.vendor_name || 'Central Kitchen Butcher',
+            parent_batch_id: cutBatch.id,
+            parent_batch_no: cutBatch.batch_number || cutBatch.id,
+            source: 'butcher_cut_mapping',
+            source_ref: cutBatch.batch_number || cutBatch.id,
+            is_cut: true,
+            is_butcher_inventory: false, // CK inventory item
+            status: 'available',
+            expiry_date: expiryDateValue,
+            manufactured_date: new Date().toISOString().substring(0, 10),
+            received_at: cutBatch.received_at || new Date().toISOString(),
+            qr_code_data: cutBatch.qr_code_data || '',
+            notes: notes || `Mapped from cut meat batch ${cutBatch.batch_number || cutBatch.id} (${cutBatch.cut_name || ''})`,
+            created_at: serverTimestamp(),
+        };
+
+        tx.set(newCkBatchRef, ckBatchData);
+
+        if ((!destinationItem.cost_price || destinationItem.cost_price === 0) && resolvedCost > 0) {
+            tx.update(destItemDocRef, {
+                cost_price: resolvedCost,
+                updated_at: serverTimestamp(),
+            });
+        }
+
+        return { newRemaining };
+    });
 
     await logAuditEvent({
         action: 'butcher_cut_mapped_to_ck',
@@ -1895,7 +1899,7 @@ export const mapCutToCKInventory = async ({ cutBatch, destinationItem, transferW
     return {
         success: true,
         transferred_kg: transferQty,
-        new_remaining_kg: newRemaining,
+        new_remaining_kg: txResult.newRemaining,
         ck_batch_id: newCkBatchRef.id,
         ck_batch_no: ckBatchNo,
     };

@@ -23,6 +23,7 @@ import {
     serverTimestamp,
     writeBatch,
     increment,
+    runTransaction,
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { logAuditEvent } from './auditService';
@@ -625,8 +626,9 @@ export const generateBatchNumber = (itemType) => {
 
     const now = new Date();
     const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+    const timePart = now.getTime().toString(36).slice(-3).toUpperCase();
     const rand = Math.floor(100 + Math.random() * 900);
-    return `${prefix}-${dateStr}-${rand}`;
+    return `${prefix}-${dateStr}-${timePart}${rand}`;
 };
 
 export const getBatches = async (filters = {}) => {
@@ -717,34 +719,41 @@ export const updateBatch = async (id, data) => {
 };
 
 export const consumeBatch = async (batchId, quantity, itemId) => {
+    const qty = Math.round(Number(quantity || 0) * 1000) / 1000;
+    if (qty <= 0) return;
+
     const batchRef = doc(db, BATCHES, batchId);
-    const batchSnap = await getDoc(batchRef);
-    if (!batchSnap.exists()) throw new Error('Batch not found');
+    const itemRef = itemId ? doc(db, ITEMS, itemId) : null;
 
-    const batch = batchSnap.data();
-    if (quantity > batch.remaining_qty) {
-        throw new Error(`Insufficient batch quantity. Available: ${batch.remaining_qty}`);
-    }
+    await runTransaction(db, async (tx) => {
+        const batchSnap = await tx.get(batchRef);
+        if (!batchSnap.exists()) throw new Error('Batch not found');
 
-    const newRemaining = batch.remaining_qty - quantity;
-    const updates = {
-        remaining_qty: newRemaining,
-        remaining_weight_kg: newRemaining,
-        updated_at: serverTimestamp(),
-    };
-    if (newRemaining === 0) {
-        updates.status = 'consumed';
-    }
+        const batch = batchSnap.data();
+        const available = Number(batch.remaining_qty || 0);
+        if (qty > available + 0.001) {
+            throw new Error(`Insufficient batch quantity. Available: ${available}`);
+        }
 
-    await updateDoc(batchRef, updates);
-
-    // Update item stock
-    if (itemId) {
-        await updateDoc(doc(db, ITEMS, itemId), {
-            current_stock: increment(-quantity),
+        const newRemaining = Math.max(0, Math.round((available - qty) * 1000) / 1000);
+        const updates = {
+            remaining_qty: newRemaining,
+            remaining_weight_kg: newRemaining,
             updated_at: serverTimestamp(),
-        });
-    }
+        };
+        if (newRemaining <= 0.0001) {
+            updates.status = 'consumed';
+        }
+
+        tx.update(batchRef, updates);
+
+        if (itemRef) {
+            tx.update(itemRef, {
+                current_stock: increment(-qty),
+                updated_at: serverTimestamp(),
+            });
+        }
+    });
 };
 
 export const getNearExpiryBatches = async (daysThreshold = 7) => {

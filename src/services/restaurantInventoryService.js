@@ -22,6 +22,7 @@ import {
     where,
     serverTimestamp,
     writeBatch,
+    increment,
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { createBroadcastNotification } from './notificationService';
@@ -43,9 +44,10 @@ let userDirectoryCache = { data: null, timestamp: 0 };
  */
 export const resolveRestaurantIds = async (restaurantId, restaurantName = '') => {
     if (!restaurantId && !restaurantName) return [];
-    const ids = new Set();
-    if (restaurantId) ids.add(String(restaurantId));
-    if (restaurantName) ids.add(String(restaurantName));
+    const uids = new Set();
+    const aliases = new Set();
+    const normalizedInput = restaurantId ? String(restaurantId).trim().toLowerCase() : '';
+    const normalizedName = restaurantName ? String(restaurantName).trim().toLowerCase() : '';
 
     try {
         const now = Date.now();
@@ -57,24 +59,37 @@ export const resolveRestaurantIds = async (restaurantId, restaurantName = '') =>
         }
 
         usersDocs.forEach(u => {
+            const uRestId = u.restaurant_id ? String(u.restaurant_id).trim().toLowerCase() : '';
+            const uRestName = u.restaurant_name ? String(u.restaurant_name).trim().toLowerCase() : '';
+            const uName = u.name ? String(u.name).trim().toLowerCase() : '';
             const matches =
                 u.id === restaurantId ||
-                u.restaurant_id === restaurantId ||
-                (restaurantName && (u.restaurant_name === restaurantName || u.name === restaurantName)) ||
-                (u.restaurant_name && (u.restaurant_name === restaurantId || u.restaurant_name?.toLowerCase() === String(restaurantId).toLowerCase())) ||
-                (u.name && (u.name === restaurantId || u.name?.toLowerCase() === String(restaurantId).toLowerCase()));
+                (normalizedInput && (
+                    uRestId === normalizedInput ||
+                    uRestName === normalizedInput ||
+                    uName === normalizedInput
+                )) ||
+                (normalizedName && (
+                    uRestName === normalizedName ||
+                    uName === normalizedName
+                ));
             if (matches) {
-                ids.add(u.id);
-                if (u.restaurant_id) ids.add(String(u.restaurant_id));
-                if (u.restaurant_name) ids.add(String(u.restaurant_name));
-                if (u.name) ids.add(String(u.name));
+                uids.add(u.id);
+                if (u.restaurant_id) aliases.add(String(u.restaurant_id));
+                if (u.restaurant_name) aliases.add(String(u.restaurant_name));
+                if (u.name) aliases.add(String(u.name));
             }
         });
     } catch (err) {
         console.warn('resolveRestaurantIds error:', err);
     }
 
-    return Array.from(ids);
+    if (restaurantId) aliases.add(String(restaurantId));
+    if (restaurantName) aliases.add(String(restaurantName));
+
+    // Canonical Firebase Auth UID(s) MUST come first so writes (addStockFromDelivery)
+    // always target the same UID key used by EPOS webhooks and mappings.
+    return Array.from(new Set([...uids, ...aliases]));
 };
 
 // ═══════════════════════════════════════════
@@ -243,23 +258,43 @@ export const getRestaurantItem = async (restaurantId, itemOrId, itemNameHint = '
         if (found) return found;
     }
 
-    // Priority C: exact item_name match (case-insensitive, trimmed)
+    const targetType = (typeof itemOrId === 'object' && itemOrId?.item_type)
+        ? String(itemOrId.item_type).toLowerCase().trim()
+        : '';
+
+    // Do not match docs that explicitly belong to a DIFFERENT CK item_id
+    const compatibleById = (i) => !targetId || !i.item_id || i.item_id === targetId;
+
+    // Priority C: exact item_name match (case-insensitive, trimmed), preferring matching item_type
     if (targetName) {
-        const found = restItems.find(i =>
-            (i.item_name || i.name || '').trim().toLowerCase() === targetName
+        const nameMatches = restItems.filter(i =>
+            compatibleById(i) && (i.item_name || i.name || '').trim().toLowerCase() === targetName
         );
-        if (found) return found;
+        if (nameMatches.length > 0) {
+            if (targetType) {
+                const typedMatch = nameMatches.find(i => (i.item_type || '').toLowerCase().trim() === targetType);
+                if (typedMatch) return typedMatch;
+            }
+            return nameMatches[0];
+        }
     }
 
-    // Priority D: normalized item_name match (alphanumeric only)
+    // Priority D: normalized item_name match (alphanumeric exact equality only — no substring guessing)
     if (targetName) {
         const cleanTarget = targetName.replace(/[^a-z0-9]/g, '');
         if (cleanTarget) {
-            const found = restItems.find(i => {
+            const cleanMatches = restItems.filter(i => {
+                if (!compatibleById(i)) return false;
                 const cleanName = (i.item_name || i.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-                return cleanName && (cleanName === cleanTarget || cleanName.includes(cleanTarget) || cleanTarget.includes(cleanName));
+                return cleanName && cleanName === cleanTarget;
             });
-            if (found) return found;
+            if (cleanMatches.length > 0) {
+                if (targetType) {
+                    const typedMatch = cleanMatches.find(i => (i.item_type || '').toLowerCase().trim() === targetType);
+                    if (typedMatch) return typedMatch;
+                }
+                return cleanMatches[0];
+            }
         }
     }
 
@@ -286,25 +321,51 @@ export const addStockFromDelivery = async (restaurantId, orderItems, orderNumber
     const candidateRestIds = await resolveRestaurantIds(restaurantId);
     const primaryRestId = candidateRestIds[0] || restaurantId;
 
-    for (const item of orderItems) {
+    // Aggregate quantities across duplicate line items in the same delivery/transfer
+    // so we never apply two stale updates to the same doc or create duplicate docs.
+    const groupedByKey = new Map();
+    for (const item of (orderItems || [])) {
+        const qty = Math.round(Number(item.quantity || 0) * 100) / 100;
+        if (qty <= 0) continue;
+        const nameKey = (item.item_name || '').trim().toLowerCase();
+        const typeKey = (item.item_type || '').trim().toLowerCase();
+        const key = item.item_id ? `id:${item.item_id}` : `name:${nameKey}::${typeKey}`;
+        if (!groupedByKey.has(key)) {
+            groupedByKey.set(key, { ...item, quantity: qty });
+        } else {
+            const agg = groupedByKey.get(key);
+            agg.quantity = Math.round((agg.quantity + qty) * 100) / 100;
+        }
+    }
+
+    const updatedDocTotals = new Map();
+    for (const item of groupedByKey.values()) {
         // Check if this item already exists in restaurant inventory
         const existing = await getRestaurantItem(restaurantId, item, item.item_name);
         const itemQty = Math.round(Number(item.quantity || 0) * 100) / 100;
 
         if (existing) {
-            // Increment existing stock with 2-decimal precision
+            const prevAccum = updatedDocTotals.get(existing.id) || 0;
+            const totalAdd = Math.round((prevAccum + itemQty) * 100) / 100;
+            updatedDocTotals.set(existing.id, totalAdd);
+
             const currentStock = Number(existing.current_stock || 0);
-            const newStock = Math.round((currentStock + itemQty) * 100) / 100;
+            const newStock = Math.round((currentStock + totalAdd) * 100) / 100;
             const ref = doc(db, REST_INVENTORY, existing.id);
-            batch.update(ref, {
-                current_stock: newStock,
+            const patch = {
+                current_stock: increment(totalAdd),
                 cost_price: item.cost_price || existing.cost_price || 0,
                 selling_price: item.selling_price || existing.selling_price || 0,
                 category_name: item.category_name || existing.category_name || '',
                 last_delivery_date: serverTimestamp(),
                 last_delivery_order: orderNumber,
                 last_updated: serverTimestamp(),
-            });
+            };
+            // Backfill CK item_id onto legacy/seeded docs so EPOS deductions always match
+            if (!existing.item_id && item.item_id) {
+                patch.item_id = item.item_id;
+            }
+            batch.set(ref, patch, { merge: true });
             results.push({ item_id: item.item_id, action: 'incremented', quantity: itemQty, newStock });
         } else {
             // Create new inventory record

@@ -20,6 +20,7 @@ import {
     onSnapshot,
     Timestamp,
     increment,
+    runTransaction,
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { deductStockFIFO, adjustStock } from './inventoryService';
@@ -354,14 +355,39 @@ export const subscribeToDeliveryPartnerOrders = (partnerId, callback) => {
  * @param {string} orderId
  */
 export const markReadyForPickup = async (orderId) => {
-    const order = await getOrderById(orderId);
-    if (!order || order.status !== 'pending') {
-        throw new Error('Order is not in pending status');
+    const orderRef = doc(db, ORDERS, orderId);
+
+    // Atomically lock the order from 'pending' -> 'preparing_dispatch' so concurrent
+    // clicks or duplicate requests cannot deduct stock twice for the same order.
+    const order = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(orderRef);
+        if (!snap.exists()) throw new Error('Order not found');
+        const data = snap.data();
+        if (data.status !== 'pending') {
+            throw new Error('Order is not in pending status');
+        }
+        tx.update(orderRef, {
+            status: 'preparing_dispatch',
+            updated_at: serverTimestamp(),
+        });
+        return { id: snap.id, ...data };
+    });
+
+    // Aggregate duplicate item_ids if any exist on the order
+    const itemsMap = new Map();
+    for (const item of (order.items || [])) {
+        const key = item.item_id || item.item_name;
+        if (!itemsMap.has(key)) {
+            itemsMap.set(key, { ...item, quantity: Number(item.quantity || 0) });
+        } else {
+            itemsMap.get(key).quantity += Number(item.quantity || 0);
+        }
     }
+    const aggregatedItems = Array.from(itemsMap.values());
 
     // Deduct stock from CK inventory for each item (FIFO)
     const batchAllocations = [];
-    for (const item of order.items) {
+    for (const item of aggregatedItems) {
         try {
             if (item.item_type === 'grocery') {
                 // Grocery: simple stock deduction
@@ -459,7 +485,6 @@ export const markReadyForPickup = async (orderId) => {
 
     // Update order
     const actor = getCurrentActor();
-    const orderRef = doc(db, ORDERS, orderId);
     await updateDoc(orderRef, {
         status: 'ready_for_pickup',
         batch_allocations: batchAllocations,
