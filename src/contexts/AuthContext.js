@@ -30,13 +30,18 @@ export const AuthProvider = ({ children }) => {
     const [rolePermissions, setRolePermissions] = useState({});
     const [loading, setLoading] = useState(true);
 
-    // Subscribe to role permissions matrix so access control updates apply live
+    // Subscribe to role permissions matrix only after Firebase Auth has a signed-in user;
+    // subscribing before auth fails with permission-denied and leaves fallback defaults stuck.
     useEffect(() => {
+        if (!currentUser?.uid) {
+            setRolePermissions({});
+            return undefined;
+        }
         const unsub = subscribeToRolePermissions((matrix) => {
             setRolePermissions(matrix || {});
         });
         return () => unsub && unsub();
-    }, []);
+    }, [currentUser?.uid]);
 
     // Keep audit actor synced with userProfile
     useEffect(() => {
