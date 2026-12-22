@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import Pagination from '../../components/common/Pagination';
 import { getAuditLogs } from '../../services/auditService';
+import { getItems } from '../../services/inventoryService';
 import {
     MdFactCheck,
     MdSearch,
@@ -76,8 +77,28 @@ const AuditLogs = () => {
     const fetchLogs = useCallback(async () => {
         setLoading(true);
         try {
-            const data = await getAuditLogs(1000);
-            setLogs(data);
+            const [data, items] = await Promise.all([
+                getAuditLogs(1000),
+                getItems().catch(() => []),
+            ]);
+            const itemNameById = {};
+            (items || []).forEach(it => {
+                if (it?.id && it?.name) itemNameById[it.id] = it.name;
+            });
+
+            // Resolve legacy inventory_item audit entries that stored raw document ID as entity_label
+            const enriched = (data || []).map(log => {
+                if (
+                    log.entity_type === 'inventory_item' &&
+                    log.entity_id &&
+                    (!log.entity_label || log.entity_label === log.entity_id) &&
+                    itemNameById[log.entity_id]
+                ) {
+                    return { ...log, entity_label: itemNameById[log.entity_id] };
+                }
+                return log;
+            });
+            setLogs(enriched);
         } catch (err) {
             console.error('Error loading audit logs:', err);
             toast.error('Failed to load audit logs');
@@ -279,120 +300,115 @@ const AuditLogs = () => {
 
             {/* Filters */}
             <div className="audit-filters-card">
-                <div className="audit-search-box">
-                    <MdSearch className="filter-icon" />
-                    <select
-                    className="form-select audit-filter-select"
-                    value={roleFilter}
-                    onChange={(e) => setRoleFilter(e.target.value)}
-                >
-                    <option value="all">Role: All Roles</option>
-                    {distinctRoles.map(r => (
-                        <option key={r.value} value={r.value}>{r.label}</option>
-                    ))}
-                </select>
+                <div className="audit-filters-row">
+                    <div className="audit-search-box">
+                        <MdSearch className="filter-icon" />
+                        <input
+                            type="text"
+                            className="form-input"
+                            placeholder="Search by user, order/PO/invoice, status, or details..."
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                        />
+                    </div>
 
-                <input
-                        type="text"
-                        className="form-input"
-                        placeholder="Search by user, order/PO/invoice, status, or details..."
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                    />
+                    <select
+                        className="form-select audit-filter-select"
+                        value={moduleFilter}
+                        onChange={(e) => setModuleFilter(e.target.value)}
+                    >
+                        <option value="all">All Modules</option>
+                        {Object.entries(MODULE_LABELS).map(([k, label]) => (
+                            <option key={k} value={k}>{label}</option>
+                        ))}
+                    </select>
+
+                    <select
+                        className="form-select audit-filter-select"
+                        value={typeFilter}
+                        onChange={(e) => setTypeFilter(e.target.value)}
+                    >
+                        <option value="all">All Event Types</option>
+                        <option value="status_changes">Status Changes Only</option>
+                        <option value="security">Access, Users &amp; Settings</option>
+                        <option value="auth">Sign-Ins / Sign-Outs</option>
+                    </select>
+
+                    <select
+                        className="form-select audit-filter-select"
+                        value={actorFilter}
+                        onChange={(e) => setActorFilter(e.target.value)}
+                    >
+                        <option value="all">Changed By: All Users</option>
+                        {distinctActors.map(a => (
+                            <option key={a.key} value={a.key}>
+                                {a.name}{a.role ? ` (${a.role})` : ''}
+                            </option>
+                        ))}
+                    </select>
+
+                    <select
+                        className="form-select audit-filter-select"
+                        value={roleFilter}
+                        onChange={(e) => setRoleFilter(e.target.value)}
+                    >
+                        <option value="all">Role: All Roles</option>
+                        {distinctRoles.map(r => (
+                            <option key={r.value} value={r.value}>{r.label}</option>
+                        ))}
+                    </select>
                 </div>
 
-                <select
-                    className="form-select audit-filter-select"
-                    value={moduleFilter}
-                    onChange={(e) => setModuleFilter(e.target.value)}
-                >
-                    <option value="all">All Modules</option>
-                    {Object.entries(MODULE_LABELS).map(([k, label]) => (
-                        <option key={k} value={k}>{label}</option>
-                    ))}
-                </select>
+                <div className="audit-filters-row audit-filters-secondary">
+                    <div className="audit-date-range">
+                        <label className="audit-date-field">
+                            <span>From</span>
+                            <input
+                                type="date"
+                                className="form-input audit-date-input"
+                                value={dateFrom}
+                                onChange={(e) => setDateFrom(e.target.value)}
+                                title="From date"
+                            />
+                        </label>
+                        <label className="audit-date-field">
+                            <span>To</span>
+                            <input
+                                type="date"
+                                className="form-input audit-date-input"
+                                value={dateTo}
+                                onChange={(e) => setDateTo(e.target.value)}
+                                title="To date"
+                            />
+                        </label>
+                    </div>
 
-                <select
-                    className="form-select audit-filter-select"
-                    value={typeFilter}
-                    onChange={(e) => setTypeFilter(e.target.value)}
-                >
-                    <option value="all">All Event Types</option>
-                    <option value="status_changes">Status Changes Only</option>
-                    <option value="security">Access, Users &amp; Settings</option>
-                    <option value="auth">Sign-Ins / Sign-Outs</option>
-                </select>
-
-                <select
-                    className="form-select audit-filter-select"
-                    value={actorFilter}
-                    onChange={(e) => setActorFilter(e.target.value)}
-                >
-                    <option value="all">Changed By: All Users</option>
-                    {distinctActors.map(a => (
-                        <option key={a.key} value={a.key}>
-                            {a.name}{a.role ? ` (${a.role})` : ''}
-                        </option>
-                    ))}
-                </select>
-
-                <select
-                    className="form-select audit-filter-select"
-                    value={roleFilter}
-                    onChange={(e) => setRoleFilter(e.target.value)}
-                >
-                    <option value="all">Role: All Roles</option>
-                    {distinctRoles.map(r => (
-                        <option key={r.value} value={r.value}>{r.label}</option>
-                    ))}
-                </select>
-
-                <input
-                    type="date"
-                    className="form-input audit-date-input"
-                    value={dateFrom}
-                    onChange={(e) => setDateFrom(e.target.value)}
-                    title="From date"
-                />
-                <select
-                    className="form-select audit-filter-select"
-                    value={roleFilter}
-                    onChange={(e) => setRoleFilter(e.target.value)}
-                >
-                    <option value="all">Role: All Roles</option>
-                    {distinctRoles.map(r => (
-                        <option key={r.value} value={r.value}>{r.label}</option>
-                    ))}
-                </select>
-
-                <input
-                    type="date"
-                    className="form-input audit-date-input"
-                    value={dateTo}
-                    onChange={(e) => setDateTo(e.target.value)}
-                    title="To date"
-                />
-
-                {(searchQuery || moduleFilter !== 'all' || typeFilter !== 'all' || actorFilter !== 'all' || roleFilter !== 'all' || dateFrom || dateTo) && (
-                    <button className="btn btn-ghost btn-sm" onClick={clearFilters}>
-                        <MdClear /> Clear
-                    </button>
-                )}
+                    <div className="audit-filter-meta">
+                        <span className="audit-result-count">
+                            Showing <strong>{filteredLogs.length}</strong> of {logs.length} events
+                        </span>
+                        {(searchQuery || moduleFilter !== 'all' || typeFilter !== 'all' || actorFilter !== 'all' || roleFilter !== 'all' || dateFrom || dateTo) && (
+                            <button className="btn btn-ghost btn-sm" onClick={clearFilters}>
+                                <MdClear /> Clear Filters
+                            </button>
+                        )}
+                    </div>
+                </div>
             </div>
 
             {/* Table */}
             <div className="card">
-                <div className="data-table-wrapper">
-                    <table className="data-table">
+                <div className="data-table-wrapper audit-table-wrapper">
+                    <table className="data-table audit-table">
                         <thead>
                             <tr>
-                                <th>Date &amp; Time</th>
-                                <th>Changed By</th>
-                                <th>Module</th>
-                                <th>Record / Entity</th>
-                                <th>Status Change</th>
-                                <th>Details</th>
-                                <th style={{ width: 70 }}>View</th>
+                                <th className="col-time">Date &amp; Time</th>
+                                <th className="col-actor">Changed By</th>
+                                <th className="col-module">Module</th>
+                                <th className="col-entity">Record / Entity</th>
+                                <th className="col-status">Status Change</th>
+                                <th className="col-details">Details</th>
+                                <th className="col-view">View</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -423,19 +439,23 @@ const AuditLogs = () => {
                             ) : (
                                 paginatedLogs.map(log => (
                                     <tr key={log.id}>
-                                        <td style={{ whiteSpace: 'nowrap', fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)' }}>
+                                        <td className="audit-time-cell">
                                             {formatDateTime(log.created_at)}
                                         </td>
                                         <td>
                                             <div className="audit-actor-cell">
                                                 <div className="audit-actor-avatar">{getInitials(log.actor_name)}</div>
                                                 <div className="audit-actor-meta">
-                                                    <span className="audit-actor-name">{log.actor_name || 'System'}</span>
+                                                    <span className="audit-actor-name" title={log.actor_name || 'System'}>
+                                                        {log.actor_name || 'System'}
+                                                    </span>
                                                     <span className="audit-actor-sub">
                                                         {log.actor_role_label && (
                                                             <span className="audit-role-pill">{log.actor_role_label}</span>
                                                         )}
-                                                        {log.actor_email && <span>{log.actor_email}</span>}
+                                                        {log.actor_email && (
+                                                            <span className="audit-actor-email" title={log.actor_email}>{log.actor_email}</span>
+                                                        )}
                                                     </span>
                                                 </div>
                                             </div>
@@ -446,11 +466,11 @@ const AuditLogs = () => {
                                             </span>
                                         </td>
                                         <td>
-                                            <div style={{ fontWeight: 600, fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)' }}>
+                                            <div className="audit-entity-label" title={log.entity_label || log.entity_id || '—'}>
                                                 {log.entity_label || log.entity_id || '—'}
                                             </div>
                                             {log.entity_type && (
-                                                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', textTransform: 'capitalize' }}>
+                                                <div className="audit-entity-type">
                                                     {log.entity_type.replace(/_/g, ' ')}
                                                 </div>
                                             )}
@@ -463,7 +483,7 @@ const AuditLogs = () => {
                                                             <span className="audit-status-pill old">
                                                                 {formatStatusLabel(log.old_status)}
                                                             </span>
-                                                            <MdArrowForward size={14} style={{ color: 'var(--color-text-muted)' }} />
+                                                            <MdArrowForward size={13} style={{ color: 'var(--color-text-muted)', flexShrink: 0 }} />
                                                         </>
                                                     )}
                                                     {log.new_status && (
@@ -473,17 +493,17 @@ const AuditLogs = () => {
                                                     )}
                                                 </div>
                                             ) : (
-                                                <span style={{ color: 'var(--color-text-muted)', fontSize: 'var(--text-xs)' }}>
+                                                <span className="audit-action-text">
                                                     {formatStatusLabel(log.action)}
                                                 </span>
                                             )}
                                         </td>
-                                        <td style={{ maxWidth: 300, fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)' }}>
+                                        <td className="audit-details-cell" title={log.details || ''}>
                                             {log.details || '—'}
                                         </td>
-                                        <td>
+                                        <td className="audit-view-cell">
                                             <button
-                                                className="btn btn-ghost btn-sm"
+                                                className="btn btn-ghost btn-sm audit-view-btn"
                                                 onClick={() => setSelectedLog(log)}
                                                 title="View full audit details"
                                             >

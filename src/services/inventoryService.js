@@ -781,6 +781,10 @@ export const getNearExpiryBatches = async (daysThreshold = 7) => {
 // ═══════════════════════════════════════════
 
 export const adjustStock = async (itemId, quantity, reason, batchId = null) => {
+    const itemRef = doc(db, ITEMS, itemId);
+    const itemSnap = await getDoc(itemRef);
+    const itemName = itemSnap.exists() ? (itemSnap.data()?.name || itemId) : itemId;
+
     // Positive quantity = add stock, negative = remove
     const updateFields = {
         current_stock: increment(quantity),
@@ -790,7 +794,7 @@ export const adjustStock = async (itemId, quantity, reason, batchId = null) => {
     if (quantity < 0) {
         updateFields.total_sold = increment(Math.abs(quantity));
     }
-    await updateDoc(doc(db, ITEMS, itemId), updateFields);
+    await updateDoc(itemRef, updateFields);
 
     // If removing from a specific batch
     if (batchId && quantity < 0) {
@@ -803,9 +807,9 @@ export const adjustStock = async (itemId, quantity, reason, batchId = null) => {
         module: 'inventory',
         entity_type: 'inventory_item',
         entity_id: itemId,
-        entity_label: itemId,
-        details: `Adjusted stock (${quantity >= 0 ? '+' : ''}${quantity})${reason ? ` — ${reason}` : ''}`,
-        metadata: { quantity, reason: reason || '', batch_id: batchId || null },
+        entity_label: itemName,
+        details: `Adjusted stock for "${itemName}" (${quantity >= 0 ? '+' : ''}${quantity})${reason ? ` — ${reason}` : ''}`,
+        metadata: { quantity, reason: reason || '', batch_id: batchId || null, item_name: itemName },
     });
 };
 

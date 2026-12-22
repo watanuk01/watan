@@ -583,18 +583,18 @@ const UserAccessControl = () => {
                     </div>
 
                     <div className="card">
-                        <div className="data-table-wrapper">
-                            <table className="data-table">
+                        <div className="data-table-wrapper uac-table-wrapper">
+                            <table className="data-table uac-users-table">
                                 <thead>
                                     <tr>
-                                        <th>User &amp; Branch</th>
-                                        <th>Role</th>
-                                        <th>Login Email</th>
-                                        <th>Password</th>
-                                        <th>Last Login</th>
-                                        <th>Status</th>
-                                        <th>Modules</th>
-                                        <th style={{ width: 220 }}>Actions</th>
+                                        <th className="col-user">User &amp; Branch</th>
+                                        <th className="col-role">Role</th>
+                                        <th className="col-email">Login Email</th>
+                                        <th className="col-pwd">Password</th>
+                                        <th className="col-login">Last Login</th>
+                                        <th className="col-status">Status</th>
+                                        <th className="col-mods">Modules</th>
+                                        <th className="col-actions">Actions</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -647,7 +647,7 @@ const UserAccessControl = () => {
                                                     </td>
                                                     <td>
                                                         <div className="uac-cred-box">
-                                                            <span>{user.email || '—'}</span>
+                                                            <span className="uac-cred-email" title={user.email || ''}>{user.email || '—'}</span>
                                                             {user.email && (
                                                                 <button
                                                                     type="button"
