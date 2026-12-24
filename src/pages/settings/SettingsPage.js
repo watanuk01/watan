@@ -4,15 +4,17 @@ import {
     MdInventory2, MdSave, MdRefresh, MdVisibility, MdVisibilityOff,
     MdDelete, MdCheckCircle, MdError, MdLink, MdLinkOff, MdInfo,
     MdAdd, MdEdit, MdClose, MdStore, MdOpenInNew, MdSync,
-    MdContentCopy, MdVpnKey, MdReceipt,
+    MdContentCopy, MdVpnKey, MdReceipt, MdEmail,
 } from 'react-icons/md';
 import {
     getSettings, updateSettings,
     getXeroAccounts, addXeroAccount, updateXeroAccount, removeXeroAccount,
     getXeroRestaurantMappings, saveAllXeroRestaurantMappings,
+    getEmailReportRecipients, addEmailReportRecipient, toggleEmailReportRecipient, removeEmailReportRecipient,
 } from '../../services/settingsService';
 import { getRestaurantUsers } from '../../services/invoiceService';
 import { seedRestaurantInventoryCategories } from '../../services/restaurantInventoryService';
+import { connectWatanStaff, disconnectWatanStaff, waitForWatanStaffAuthReady } from '../../services/watanstaffService';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 import {
     getApiKey, generateApiKey, revokeApiKey, getEposEvents,
@@ -612,15 +614,296 @@ const XeroIntegrationSection = () => {
 };
 
 // ═══════════════════════════════════════════════════════
+// WATANSTAFF PAYROLL INTEGRATION SECTION
+// ═══════════════════════════════════════════════════════
+
+const WatanStaffIntegrationSection = () => {
+    const [wsUser, setWsUser] = useState(null);
+    const [email, setEmail] = useState('');
+    const [password, setPassword] = useState('');
+    const [busy, setBusy] = useState(false);
+
+    useEffect(() => {
+        waitForWatanStaffAuthReady().then(u => setWsUser(u)).catch(() => {});
+    }, []);
+
+    const handleConnect = async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        try {
+            const u = await connectWatanStaff(email, password);
+            setWsUser(u);
+            setPassword('');
+            toast.success(`Connected to WatanStaff (${u.email})`);
+        } catch (err) {
+            toast.error(err.message || 'Failed to connect WatanStaff');
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const handleDisconnect = async () => {
+        setBusy(true);
+        try {
+            await disconnectWatanStaff();
+            setWsUser(null);
+            toast.success('Disconnected WatanStaff');
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <div className="settings-integration-block" style={{ marginTop: 'var(--space-5)' }}>
+            <div className="settings-integration-header" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div className="settings-integration-logo" style={{ background: '#1d4ed8', color: '#fff', fontWeight: 800 }}>W</div>
+                    <div>
+                        <h4>WatanStaff Live Payroll</h4>
+                        <p style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 2 }}>
+                            Pulls live staff hours &amp; pay from WatanStaff (<code>watanstaff-prod</code>) into Restaurant Analytics &rarr; Financials &amp; P&amp;L.
+                        </p>
+                    </div>
+                </div>
+                {wsUser ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <span className="badge badge-success">Connected: {wsUser.email}</span>
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={handleDisconnect} disabled={busy}>
+                            Disconnect
+                        </button>
+                    </div>
+                ) : (
+                    <span className="badge badge-muted">Not Connected</span>
+                )}
+            </div>
+
+            {!wsUser && (
+                <form onSubmit={handleConnect} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 'var(--space-3)', alignItems: 'end', marginTop: 'var(--space-4)' }}>
+                    <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label">WatanStaff Admin Email</label>
+                        <input
+                            type="email"
+                            className="form-input"
+                            placeholder="rahulbadugu22@gmail.com"
+                            value={email}
+                            onChange={e => setEmail(e.target.value)}
+                            required
+                        />
+                    </div>
+                    <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label">WatanStaff Password</label>
+                        <input
+                            type="password"
+                            className="form-input"
+                            placeholder="••••••••"
+                            value={password}
+                            onChange={e => setPassword(e.target.value)}
+                            required
+                        />
+                    </div>
+                    <button type="submit" className="btn btn-primary btn-md" disabled={busy}>
+                        {busy ? 'Connecting...' : 'Connect WatanStaff'}
+                    </button>
+                </form>
+            )}
+        </div>
+    );
+};
+
+// ═══════════════════════════════════════════════════════
 // SETTINGS TABS
 // ═══════════════════════════════════════════════════════
 const TABS = [
     { id: 'company', label: 'Company', icon: MdBusiness },
     { id: 'notifications', label: 'Notifications', icon: MdNotifications },
+    { id: 'email_reports', label: 'Email Reports', icon: MdEmail },
     { id: 'inventory', label: 'Inventory', icon: MdInventory2 },
     { id: 'integrations', label: 'Integrations', icon: MdIntegrationInstructions },
     { id: 'security', label: 'Security', icon: MdSecurity },
 ];
+
+// ═══════════════════════════════════════════════════════
+// EMAIL REPORT DISTRIBUTION SECTION
+// ═══════════════════════════════════════════════════════
+
+const EmailRecipientsSection = () => {
+    const [recipients, setRecipients] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [nameInput, setNameInput] = useState('');
+    const [emailInput, setEmailInput] = useState('');
+    const [busyId, setBusyId] = useState(null);
+
+    const loadRecipients = useCallback(async () => {
+        setLoading(true);
+        try {
+            const list = await getEmailReportRecipients();
+            setRecipients(list);
+        } catch (err) {
+            toast.error('Failed to load email recipients');
+        } finally {
+            setLoading(false);
+        }
+    }, []);
+
+    useEffect(() => { loadRecipients(); }, [loadRecipients]);
+
+    const handleAdd = async (e) => {
+        e.preventDefault();
+        setBusyId('add');
+        try {
+            const updated = await addEmailReportRecipient({ name: nameInput, email: emailInput });
+            setRecipients(updated);
+            setNameInput('');
+            setEmailInput('');
+            toast.success('Email recipient added');
+        } catch (err) {
+            toast.error(err.message || 'Could not add recipient');
+        } finally {
+            setBusyId(null);
+        }
+    };
+
+    const handleToggle = async (rec) => {
+        setBusyId(rec.id);
+        try {
+            const nextState = !rec.enabled;
+            const updated = await toggleEmailReportRecipient(rec.id, nextState);
+            setRecipients(updated);
+            toast.success(`${rec.email} ${nextState ? 'turned ON' : 'turned OFF'}`);
+        } catch (err) {
+            toast.error('Failed to toggle recipient');
+        } finally {
+            setBusyId(null);
+        }
+    };
+
+    const handleRemove = async (rec) => {
+        setBusyId(rec.id);
+        try {
+            const updated = await removeEmailReportRecipient(rec.id);
+            setRecipients(updated);
+            toast.success(`Removed ${rec.email}`);
+        } catch (err) {
+            toast.error('Failed to remove recipient');
+        } finally {
+            setBusyId(null);
+        }
+    };
+
+    const activeCount = recipients.filter(r => r.enabled).length;
+
+    return (
+        <div className="settings-section">
+            <div className="settings-section-header">
+                <div>
+                    <h3>Report Email Distribution List</h3>
+                    <p>
+                        Manage who receives executive analytics &amp; P&amp;L reports. Turn individual recipients On or Off anytime ({activeCount} active of {recipients.length}).
+                    </p>
+                </div>
+            </div>
+
+            <form
+                onSubmit={handleAdd}
+                style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1.4fr auto',
+                    gap: 'var(--space-3)',
+                    alignItems: 'end',
+                    marginBottom: 'var(--space-5)',
+                    padding: 'var(--space-4)',
+                    background: 'var(--color-bg-elevated)',
+                    borderRadius: 'var(--radius-lg)',
+                    border: '1px solid var(--color-border)',
+                }}
+            >
+                <div className="form-group" style={{ margin: 0 }}>
+                    <label className="form-label">Recipient Name / Role</label>
+                    <input
+                        type="text"
+                        className="form-input"
+                        placeholder="e.g. Finance Director"
+                        value={nameInput}
+                        onChange={e => setNameInput(e.target.value)}
+                    />
+                </div>
+                <div className="form-group" style={{ margin: 0 }}>
+                    <label className="form-label">Email Address *</label>
+                    <input
+                        type="email"
+                        className="form-input"
+                        placeholder="director@watankitchen.co.uk"
+                        value={emailInput}
+                        onChange={e => setEmailInput(e.target.value)}
+                        required
+                    />
+                </div>
+                <button type="submit" className="btn btn-primary btn-md" disabled={busyId === 'add'}>
+                    <MdAdd /> {busyId === 'add' ? 'Adding...' : 'Add Email'}
+                </button>
+            </form>
+
+            {loading ? (
+                <div style={{ padding: 24, textAlign: 'center', color: 'var(--color-text-muted)' }}>Loading recipients...</div>
+            ) : recipients.length === 0 ? (
+                <div className="settings-info-box">
+                    <MdInfo style={{ flexShrink: 0, color: 'var(--color-primary)' }} />
+                    <span>No email recipients configured yet. Add an email address above to deliver Restaurant Analytics reports directly from the dashboard.</span>
+                </div>
+            ) : (
+                <div className="data-table-wrapper">
+                    <table className="data-table">
+                        <thead>
+                            <tr>
+                                <th>Recipient</th>
+                                <th>Email</th>
+                                <th>Delivery Status</th>
+                                <th>On / Off</th>
+                                <th>Remove</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {recipients.map(rec => (
+                                <tr key={rec.id} style={{ opacity: rec.enabled ? 1 : 0.6 }}>
+                                    <td style={{ fontWeight: 600 }}>{rec.name || '—'}</td>
+                                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}>{rec.email}</td>
+                                    <td>
+                                        <span className={`badge ${rec.enabled ? 'badge-success' : 'badge-muted'}`}>
+                                            {rec.enabled ? 'ON — Active' : 'OFF — Paused'}
+                                        </span>
+                                    </td>
+                                    <td>
+                                        <button
+                                            type="button"
+                                            className={`settings-toggle ${rec.enabled ? 'active' : ''}`}
+                                            onClick={() => handleToggle(rec)}
+                                            disabled={busyId === rec.id}
+                                            title={rec.enabled ? 'Turn OFF' : 'Turn ON'}
+                                        >
+                                            <span className="settings-toggle-knob" />
+                                        </button>
+                                    </td>
+                                    <td>
+                                        <button
+                                            type="button"
+                                            className="btn-action delete"
+                                            onClick={() => handleRemove(rec)}
+                                            disabled={busyId === rec.id}
+                                            title="Remove recipient"
+                                            style={{ color: 'var(--color-danger)' }}
+                                        >
+                                            <MdDelete />
+                                        </button>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            )}
+        </div>
+    );
+};
 
 // ═══════════════════════════════════════════════════════
 // EPOS INTEGRATION SECTION
@@ -1302,6 +1585,9 @@ const SettingsPage = () => {
                     </div>
                 )}
 
+                {/* ═══ EMAIL REPORTS DISTRIBUTION ═══ */}
+                {activeTab === 'email_reports' && <EmailRecipientsSection />}
+
                 {/* ═══ INVENTORY DEFAULTS ═══ */}
                 {activeTab === 'inventory' && (
                     <>
@@ -1394,6 +1680,9 @@ const SettingsPage = () => {
 
                         {/* ══ EPOS Integration ══ */}
                         <EposIntegrationSection />
+
+                        {/* ══ WatanStaff Payroll Integration ══ */}
+                        <WatanStaffIntegrationSection />
 
                     </div>
                 )}

@@ -133,6 +133,13 @@ export const APP_MODULES = [
         superAdminOnly: true,
     },
     {
+        key: 'restaurant_analytics',
+        label: 'Restaurant Analytics',
+        description: 'Per-restaurant overview, profitability, food cost %, inventory valuation, and P&L financials (Super Admin only)',
+        category: 'Super Admin',
+        superAdminOnly: true,
+    },
+    {
         key: 'settings',
         label: 'Settings',
         description: 'Company, notifications, inventory defaults, integrations, security (Super Admin only)',

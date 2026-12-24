@@ -83,6 +83,7 @@ import NotificationsPage from '../pages/notifications/NotificationsPage';
 // Reports & Analytics
 import ReportsPage from '../pages/reports/ReportsPage';
 import ItemSalesReport from '../pages/reports/ItemSalesReport';
+import RestaurantAnalytics from '../pages/reports/RestaurantAnalytics';
 
 // Restaurants Management
 import RestaurantsPage from '../pages/restaurants/RestaurantsPage';
@@ -459,6 +460,14 @@ const AppRouter = () => {
                         element={
                             <ProtectedRoute allowedRoles={['super_admin']} moduleKey="audit_logs">
                                 <AuditLogs />
+                            </ProtectedRoute>
+                        }
+                    />
+                    <Route
+                        path="/restaurant-analytics/*"
+                        element={
+                            <ProtectedRoute allowedRoles={['super_admin']} moduleKey="restaurant_analytics">
+                                <RestaurantAnalytics />
                             </ProtectedRoute>
                         }
                     />

@@ -56,6 +56,9 @@ const DEFAULTS = {
         session_timeout_minutes: 30,
         audit_logging: true,
     },
+    email_reports: {
+        recipients: [], // [{ id, name, email, enabled, created_at }]
+    },
 };
 
 /**
@@ -344,4 +347,69 @@ export const getXeroMappingForRestaurant = async (restaurantId) => {
 export const getXeroAccountById = async (accountId) => {
     const accounts = await getXeroAccounts();
     return accounts.find(a => a.id === accountId) || null;
+};
+
+// ═══════════════════════════════════════════════════════
+//  EMAIL REPORT RECIPIENTS (Dynamic distribution list)
+// ═══════════════════════════════════════════════════════
+
+export const getEmailReportRecipients = async () => {
+    const sec = await getSettings('email_reports');
+    return Array.isArray(sec?.recipients) ? sec.recipients : [];
+};
+
+export const saveEmailReportRecipients = async (recipients, actionLabel = 'Updated email report recipients') => {
+    await setDoc(doc(db, COLLECTION, 'email_reports'), {
+        recipients,
+        updated_at: new Date(),
+    }, { merge: true });
+    await logAuditEvent({
+        action: 'email_report_recipients_updated',
+        category: 'settings',
+        module: 'settings',
+        entity_type: 'email_report_recipients',
+        entity_id: 'email_reports',
+        entity_label: `${recipients.filter(r => r.enabled).length}/${recipients.length} active recipients`,
+        details: actionLabel,
+    });
+    return recipients;
+};
+
+export const addEmailReportRecipient = async ({ name = '', email }) => {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        throw new Error('Please enter a valid email address');
+    }
+    const existing = await getEmailReportRecipients();
+    if (existing.some(r => (r.email || '').toLowerCase() === cleanEmail)) {
+        throw new Error('This email address is already in the list');
+    }
+    const newEntry = {
+        id: `rec_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        name: (name || '').trim() || cleanEmail.split('@')[0],
+        email: cleanEmail,
+        enabled: true,
+        created_at: new Date().toISOString(),
+    };
+    return saveEmailReportRecipients([...existing, newEntry], `Added report email recipient: ${cleanEmail}`);
+};
+
+export const toggleEmailReportRecipient = async (recipientId, enabled) => {
+    const existing = await getEmailReportRecipients();
+    const updated = existing.map(r => r.id === recipientId ? { ...r, enabled: Boolean(enabled) } : r);
+    const target = updated.find(r => r.id === recipientId);
+    return saveEmailReportRecipients(
+        updated,
+        `${enabled ? 'Enabled' : 'Disabled'} report email recipient: ${target?.email || recipientId}`
+    );
+};
+
+export const removeEmailReportRecipient = async (recipientId) => {
+    const existing = await getEmailReportRecipients();
+    const target = existing.find(r => r.id === recipientId);
+    const updated = existing.filter(r => r.id !== recipientId);
+    return saveEmailReportRecipients(
+        updated,
+        `Removed report email recipient: ${target?.email || recipientId}`
+    );
 };

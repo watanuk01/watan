@@ -25,6 +25,7 @@ import {
     MdContentCut,
     MdAdminPanelSettings,
     MdFactCheck,
+    MdInsights,
 } from 'react-icons/md';
 import { isSouthallBranch } from '../../router/ProtectedRoute';
 import './Sidebar.css';
@@ -140,6 +141,7 @@ const Sidebar = () => {
                     ...(role === 'super_admin' ? [
                         { type: 'divider' },
                         { type: 'section', label: 'Super Admin' },
+                        { type: 'item', label: 'Restaurant Analytics', icon: MdInsights, path: '/restaurant-analytics', moduleKey: 'restaurant_analytics' },
                         { type: 'item', label: 'User Access Control', icon: MdAdminPanelSettings, path: '/access-control', moduleKey: 'users' },
                         { type: 'item', label: 'Audit Logs', icon: MdFactCheck, path: '/audit-logs', moduleKey: 'audit_logs' },
                         { type: 'item', label: 'Settings', icon: MdSettings, path: '/settings', moduleKey: 'settings' },

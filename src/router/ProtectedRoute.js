@@ -29,6 +29,7 @@ export const getFallbackAccessiblePath = (userProfile, canAccessModule) => {
         { path: '/restaurant/menu', moduleKey: 'restaurant_menu' },
         { path: '/restaurant/epos-mapping', moduleKey: 'restaurant_epos' },
         { path: '/notifications', moduleKey: 'notifications' },
+        { path: '/restaurant-analytics', moduleKey: 'restaurant_analytics' },
         { path: '/access-control', moduleKey: 'users' },
     ];
 

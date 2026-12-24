@@ -239,16 +239,24 @@ exports.sendInvoiceEmail = onCall({ maxInstances: 10 }, async (request) => {
  * Returns: { success, message }
  */
 exports.sendReportEmail = onCall({ maxInstances: 10 }, async (request) => {
-    const { recipientEmail, reportHtml, reportTitle } = request.data;
+    const { recipientEmail, recipientEmails, reportHtml, reportTitle } = request.data;
+    const rawTargets = Array.isArray(recipientEmails) && recipientEmails.length > 0
+        ? recipientEmails
+        : (recipientEmail ? [recipientEmail] : []);
+    const toList = rawTargets
+        .flatMap(e => String(e).split(','))
+        .map(e => e.trim())
+        .filter(Boolean);
 
-    if (!recipientEmail || !reportHtml) {
+    if (toList.length === 0 || !reportHtml) {
         throw new HttpsError('invalid-argument', 'recipientEmail and reportHtml are required');
     }
 
     const title = reportTitle || 'Reports & Analytics';
     const dateStr = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    const isPreFormatted = reportHtml.includes('data-watan-full-email') || /^\s*<!DOCTYPE/i.test(reportHtml);
 
-    const emailHtml = `
+    const emailHtml = isPreFormatted ? reportHtml : `
         <!DOCTYPE html>
         <html>
         <head>
@@ -288,13 +296,13 @@ exports.sendReportEmail = onCall({ maxInstances: 10 }, async (request) => {
     try {
         await transporter.sendMail({
             from: `"Watan Central Kitchen" <${GMAIL_USER}>`,
-            to: recipientEmail,
+            to: toList.join(', '),
             subject: `${title} — ${dateStr}`,
             html: emailHtml,
         });
 
-        console.log(`Report email sent to ${recipientEmail}: ${title}`);
-        return { success: true, message: `Report emailed to ${recipientEmail}` };
+        console.log(`Report email sent to ${toList.join(', ')}: ${title}`);
+        return { success: true, message: `Report emailed to ${toList.join(', ')}` };
     } catch (err) {
         console.error('Report email send failed:', err);
         throw new HttpsError('internal', `Failed to send email: ${err.message}`);
@@ -1522,35 +1530,4 @@ exports.eposReprocessEvent = onCall({ maxInstances: 5 }, async (request) => {
     });
 
     return { success: true, message: 'Event stock reversed and reset to pending.' };
-});
-
-// ═══════════════════════════════════════════════════════
-//  11. Reports & Analytics — Email Report
-// ═══════════════════════════════════════════════════════
-
-exports.sendReportEmail = onCall({ maxInstances: 5 }, async (request) => {
-    const { recipientEmail, reportHtml, reportTitle } = request.data;
-    if (!recipientEmail || !reportHtml) {
-        throw new HttpsError('invalid-argument', 'Missing recipientEmail or reportHtml');
-    }
-
-    try {
-        await transporter.sendMail({
-            from: `"Watan System" <watanuk01@gmail.com>`,
-            to: recipientEmail,
-            subject: reportTitle || 'Watan Analytics Report',
-            html: `
-                <div style="font-family: sans-serif; padding: 20px;">
-                    <h2>${reportTitle || 'Watan Analytics Report'}</h2>
-                    <p>Please find the requested report below:</p>
-                    <hr/>
-                    ${reportHtml}
-                </div>
-            `,
-        });
-        return { success: true };
-    } catch (e) {
-        console.error('Email send failed:', e);
-        throw new HttpsError('internal', 'Failed to send email: ' + e.message);
-    }
 });
