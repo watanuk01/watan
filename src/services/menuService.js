@@ -109,13 +109,47 @@ export const calcPortionCost = (portion) => {
             cost += calcIngredientCost(ing);
         }
     }
-    // Sub-menu items (for platters/combos)
+    // Sub-menu items (for platters/combos) — multiply unit cost by quantity
     if (portion.sub_items) {
         for (const sub of portion.sub_items) {
-            cost += Number(sub.cost) || 0;
+            const qty = Number(sub.quantity) || 1;
+            cost += (Number(sub.cost) || 0) * qty;
         }
     }
     return Number(cost.toFixed(2));
+};
+
+/**
+ * Normalise unit names across plural/abbreviation/display variants so
+ * CK items, restaurant inventory, and recipe sub-units resolve consistently.
+ */
+export const normaliseUnitName = (u) => {
+    const low = (u || '').toLowerCase().trim();
+    if (!low) return '';
+    if (low === 'litre (l)' || low === 'litre(l)' || low === 'litre' || low === 'liter' || low === 'litres' || low === 'liters' || low === 'lt' || low === 'ltr') return 'l';
+    if (low === 'millilitre (ml)' || low === 'millilitre(ml)' || low === 'millilitre' || low === 'milliliter' || low === 'millilitres' || low === 'milliliters' || low === 'mls') return 'ml';
+    if (low === 'kilogram (kg)' || low === 'kilogram(kg)' || low === 'kilogram' || low === 'kilograms' || low === 'kgs') return 'kg';
+    if (low === 'gram (g)' || low === 'gram(g)' || low === 'gram' || low === 'grams' || low === 'gms' || low === 'gm') return 'g';
+    if (low === 'pieces (pcs)' || low === 'piece' || low === 'pieces' || low === 'pc' || low === 'pcs') return 'pcs';
+    if (low === 'packs' || low === 'pack' || low === 'pkt' || low === 'pkts') return 'packs';
+    if (low === 'units' || low === 'unit') return 'units';
+    if (low === 'boxes' || low === 'box') return 'box';
+    if (low === 'bags' || low === 'bag') return 'bag';
+    if (low === 'bottles' || low === 'bottle' || low === 'btl') return 'bottle';
+    if (low === 'cans' || low === 'can') return 'can';
+    if (low === 'tins' || low === 'tin') return 'tin';
+    if (low === 'trays' || low === 'tray') return 'tray';
+    if (low === 'rolls' || low === 'roll') return 'roll';
+    if (low === 'portions' || low === 'portion') return 'portions';
+    if (low === 'loaves' || low === 'loaf') return 'loaf';
+    if (low === 'tubs' || low === 'tub') return 'tub';
+    if (low === 'buckets' || low === 'bucket') return 'bucket';
+    if (low === 'cartons' || low === 'carton') return 'carton';
+    if (low === 'cases' || low === 'case') return 'case';
+    if (low === 'jars' || low === 'jar') return 'jar';
+    if (low === 'pouches' || low === 'pouch') return 'pouch';
+    if (low === 'sachets' || low === 'sachet') return 'sachet';
+    return low;
 };
 
 /**
@@ -129,85 +163,59 @@ export const getAvailableUnits = (inventoryItem) => {
     if (!inventoryItem) return [{ value: 'unit', label: 'unit', factor: 1 }];
 
     const units = [];
+    const seenNorms = new Set();
+    const pushUnit = (value, label) => {
+        if (!value) return;
+        const norm = normaliseUnitName(value);
+        if (!norm || seenNorms.has(norm)) return;
+        seenNorms.add(norm);
+        units.push({
+            value,
+            label: label || value,
+            factor: getConversionToMaster(value, inventoryItem),
+        });
+    };
+
     const masterUnit = inventoryItem.unit || inventoryItem.base_unit || 'unit';
 
     // Always add master unit first
-    units.push({ value: masterUnit, label: masterUnit, factor: 1 });
+    pushUnit(masterUnit, masterUnit);
 
     // If has unit conversion, add base unit and all intermediate units
     if (inventoryItem.unit_conversion?.has_conversion) {
         const conv = inventoryItem.unit_conversion;
 
-        // Add base unit if different from master
-        if (conv.base_unit || inventoryItem.base_unit) {
-            const baseUnit = conv.base_unit || inventoryItem.base_unit;
-            if (baseUnit !== masterUnit && !units.find(u => u.value === baseUnit)) {
-                units.push({
-                    value: baseUnit,
-                    label: baseUnit,
-                    factor: 1 / (conv.base_factor || 1),
-                });
+        if (conv.levels) {
+            for (const level of conv.levels) {
+                pushUnit(level.from, level.from);
+                pushUnit(level.to, level.to);
             }
         }
 
-        // Add all levels
-        if (conv.levels) {
-            for (const level of conv.levels) {
-                if (!units.find(u => u.value === level.to)) {
-                    // Calculate factor: how much of master unit is 1 of this sub-unit
-                    // For menu recipes, we want conversion_to_master
-                    // e.g., 1 pack = 2 kg, so if master is "box" and base is "kg", 1 pack = 2 kg
-                    units.push({
-                        value: level.to,
-                        label: level.to,
-                        factor: level.factor || 1,
-                    });
-                }
-                if (!units.find(u => u.value === level.from)) {
-                    units.push({
-                        value: level.from,
-                        label: level.from,
-                        factor: 1,
-                    });
-                }
-            }
+        const baseUnit = conv.base_unit || inventoryItem.base_unit;
+        if (baseUnit) {
+            pushUnit(baseUnit, baseUnit);
         }
     }
 
     // Add common sub-units that match ANY unit already in the list
     const commonSubs = {
-        kg: [{ value: 'g', label: 'Grams (g)', factor: 0.001 }],
-        g: [{ value: 'kg', label: 'Kilogram (kg)', factor: 1000 }],
-        l: [{ value: 'ml', label: 'Millilitre (mL)', factor: 0.001 }],
-        ml: [{ value: 'l', label: 'Litre (L)', factor: 1000 }],
+        kg: [{ value: 'g', label: 'Grams (g)' }],
+        g: [{ value: 'kg', label: 'Kilogram (kg)' }],
+        l: [{ value: 'ml', label: 'Millilitre (mL)' }],
+        ml: [{ value: 'l', label: 'Litre (L)' }],
     };
 
-    // Normalise unit values to match commonSubs keys
-    const normaliseUnit = (u) => {
-        const low = (u || '').toLowerCase().trim();
-        if (low === 'litre (l)' || low === 'litre' || low === 'liter' || low === 'litres') return 'l';
-        if (low === 'millilitre (ml)' || low === 'millilitre' || low === 'milliliter') return 'ml';
-        if (low === 'kilogram (kg)' || low === 'kilogram' || low === 'kilograms') return 'kg';
-        if (low === 'gram (g)' || low === 'gram' || low === 'grams') return 'g';
-        return low;
-    };
-
-    // Check ALL existing units (master, base, and levels) for metric counterparts
-    const existingNorms = new Set(units.map(u => normaliseUnit(u.value)));
-    for (const normKey of existingNorms) {
+    for (const normKey of [...seenNorms]) {
         if (commonSubs[normKey]) {
             for (const sub of commonSubs[normKey]) {
-                if (!units.find(u => normaliseUnit(u.value) === normaliseUnit(sub.value))) {
-                    units.push(sub);
-                }
+                pushUnit(sub.value, sub.label);
             }
         }
     }
 
     // Always include pcs if not present — useful for piece-based recipes
-    if (!units.find(u => u.value === 'pcs')) {
-        units.push({ value: 'pcs', label: 'Pieces', factor: 1 });
-    }
+    pushUnit('pcs', 'Pieces');
 
     return units;
 };
@@ -222,72 +230,44 @@ export const getAvailableUnits = (inventoryItem) => {
  */
 export const getConversionToMaster = (selectedUnit, inventoryItem) => {
     if (!inventoryItem) return 1;
-    const masterUnit = (inventoryItem.unit || inventoryItem.base_unit || 'unit').toLowerCase();
-    const selected = (selectedUnit || 'unit').toLowerCase();
+    const masterUnit = (inventoryItem.unit || inventoryItem.base_unit || 'unit');
+    const normSelected = normaliseUnitName(selectedUnit || 'unit');
+    const normMaster = normaliseUnitName(masterUnit);
 
-    if (selected === masterUnit) return 1;
-
-    // ── Known metric relationships ──
-    // These let us bridge sub-units that aren't explicitly in the breakdown
-    const metricPairs = {
-        'ml': { parent: 'l', factor: 0.001 },     // 1 ml = 0.001 L
-        'l': { parent: 'ml', factor: 1000 },       // 1 L = 1000 ml (reverse)
-        'g': { parent: 'kg', factor: 0.001 },      // 1 g = 0.001 kg
-        'kg': { parent: 'g', factor: 1000 },        // 1 kg = 1000 g
-        'litre (l)': { parent: 'l', factor: 1 },    // alias
-        'litre': { parent: 'l', factor: 1 },
-        'liter': { parent: 'l', factor: 1 },
-        'millilitre': { parent: 'ml', factor: 1 },
-        'milliliter': { parent: 'ml', factor: 1 },
-        'gram': { parent: 'g', factor: 1 },
-        'grams': { parent: 'g', factor: 1 },
-        'kilogram': { parent: 'kg', factor: 1 },
-    };
-
-    // Normalise a unit name to its canonical form
-    const normalise = (u) => {
-        const low = u.toLowerCase().trim();
-        // Strip common suffixes like "Litre (L)" → "l"
-        if (low === 'litre (l)' || low === 'litre' || low === 'liter' || low === 'litres') return 'l';
-        if (low === 'millilitre (ml)' || low === 'millilitre' || low === 'milliliter' || low === 'ml') return 'ml';
-        if (low === 'kilogram (kg)' || low === 'kilogram' || low === 'kilograms') return 'kg';
-        if (low === 'gram (g)' || low === 'gram' || low === 'grams') return 'g';
-        if (low === 'packs' || low === 'pack') return 'packs';
-        if (low === 'units' || low === 'unit') return 'units';
-        if (low === 'pieces' || low === 'piece' || low === 'pcs') return 'pcs';
-        return low;
-    };
-
-    const normSelected = normalise(selected);
-    const normMaster = normalise(masterUnit);
-
-    if (normSelected === normMaster) return 1;
+    if (!normSelected || normSelected === normMaster) return 1;
 
     // ── Build conversion graph from unit_conversion levels ──
     // Graph: edges[fromUnit][toUnit] = factor (1 fromUnit = factor × toUnit)
     const edges = {};
     const addEdge = (from, to, factor) => {
-        const nf = normalise(from);
-        const nt = normalise(to);
+        const nf = normaliseUnitName(from);
+        const nt = normaliseUnitName(to);
+        if (!nf || !nt || nf === nt || !factor || factor <= 0) return;
         if (!edges[nf]) edges[nf] = {};
         if (!edges[nt]) edges[nt] = {};
         edges[nf][nt] = factor;
-        if (factor > 0) edges[nt][nf] = 1 / factor;
+        edges[nt][nf] = 1 / factor;
     };
 
-    // Add breakdown levels
-    if (inventoryItem.unit_conversion?.levels) {
-        for (const level of inventoryItem.unit_conversion.levels) {
-            // level: { from: "Packs", to: "Units", factor: 6 }
-            // means 1 Packs = 6 Units → 1 Units = 1/6 Packs
-            addEdge(level.to, level.from, 1 / level.factor);
+    // Add breakdown levels only when unit conversion is enabled
+    if (inventoryItem.unit_conversion?.has_conversion) {
+        if (inventoryItem.unit_conversion.levels) {
+            for (const level of inventoryItem.unit_conversion.levels) {
+                // level: { from: "Packs", to: "Units", factor: 6 }
+                // means 1 Packs = 6 Units → 1 Units = 1/6 Packs
+                if (Number(level.factor) > 0) {
+                    addEdge(level.to, level.from, 1 / Number(level.factor));
+                }
+            }
         }
-    }
 
-    // Add base_factor if present
-    if (inventoryItem.unit_conversion?.base_factor) {
-        const baseUnit = normalise(inventoryItem.base_unit || inventoryItem.unit_conversion?.base_unit || 'unit');
-        addEdge(baseUnit, normMaster, 1 / inventoryItem.unit_conversion.base_factor);
+        const baseFactor = Number(inventoryItem.unit_conversion.base_factor);
+        if (baseFactor > 0) {
+            const baseUnit = normaliseUnitName(inventoryItem.base_unit || inventoryItem.unit_conversion?.base_unit || '');
+            if (baseUnit && baseUnit !== normMaster) {
+                addEdge(baseUnit, normMaster, 1 / baseFactor);
+            }
+        }
     }
 
     // Add metric sub-unit relationships
@@ -317,11 +297,6 @@ export const getConversionToMaster = (selectedUnit, inventoryItem) => {
                 }
             }
         }
-    }
-
-    // ── Fallback: direct metric if master itself is a metric unit ──
-    if (metricPairs[normSelected] && metricPairs[normSelected].parent === normMaster) {
-        return metricPairs[normSelected].factor;
     }
 
     console.warn(`[getConversionToMaster] No conversion path found: ${selectedUnit} → ${masterUnit}`);

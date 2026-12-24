@@ -252,11 +252,15 @@ const RestaurantInventory = () => {
         return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
     };
 
-    // Summary values
-    const totalCostValue = filteredItems.reduce((s, i) => s + ((i.current_stock || 0) * (i.cost_price || 0)), 0);
-    const totalSellValue = filteredItems.reduce((s, i) => s + ((i.current_stock || 0) * (i.selling_price || 0)), 0);
-    const lowStockCount = filteredItems.filter(i => (i.current_stock || 0) <= (i.low_stock_threshold || 5) && (i.current_stock || 0) > 0).length;
-    const outOfStockCount = filteredItems.filter(i => (i.current_stock || 0) <= 0).length;
+    // Summary values (always aligned with active filters so KPI cards and subtitle match)
+    const totalCostValue = filteredItems.reduce((s, i) => s + ((Number(i.current_stock) || 0) * (Number(i.cost_price) || 0)), 0);
+    const totalSellValue = filteredItems.reduce((s, i) => s + ((Number(i.current_stock) || 0) * (Number(i.selling_price) || 0)), 0);
+    const lowStockCount = filteredItems.filter(i => {
+        const stock = Number(i.current_stock) || 0;
+        const threshold = i.low_stock_threshold ?? 5;
+        return stock <= threshold && stock > 0;
+    }).length;
+    const outOfStockCount = filteredItems.filter(i => (Number(i.current_stock) || 0) <= 0).length;
 
     return (
         <div className="page-content">
@@ -290,35 +294,39 @@ const RestaurantInventory = () => {
                 </div>
             </div>
 
-            {/* Stats Cards */}
+            {/* Stats Cards (reflect active filter view) */}
             {stats && (
                 <div className="stats-grid" style={{ marginBottom: 'var(--space-5)' }}>
                     <div className="stats-card">
                         <div className="stats-card-top">
                             <div className="stats-card-icon primary"><MdInventory2 /></div>
                         </div>
-                        <div className="stats-card-value">{stats.totalItems}</div>
-                        <div className="stats-card-label">Total Items</div>
+                        <div className="stats-card-value">{filteredItems.length}</div>
+                        <div className="stats-card-label">
+                            {activeType === 'all' && activeCategory === 'all' && !searchQuery && !showLowStock
+                                ? 'Total Items'
+                                : 'Filtered Items'}
+                        </div>
                     </div>
                     <div className="stats-card">
                         <div className="stats-card-top">
                             <div className="stats-card-icon info"><MdTrendingUp /></div>
                         </div>
-                        <div className="stats-card-value">£{stats.totalValue.toFixed(2)}</div>
-                        <div className="stats-card-label">Stock Value</div>
+                        <div className="stats-card-value">£{totalCostValue.toFixed(2)}</div>
+                        <div className="stats-card-label">Stock Value (Cost)</div>
                     </div>
                     <div className="stats-card">
                         <div className="stats-card-top">
                             <div className="stats-card-icon warning"><MdTrendingDown /></div>
                         </div>
-                        <div className="stats-card-value">{stats.lowStockCount}</div>
+                        <div className="stats-card-value">{lowStockCount}</div>
                         <div className="stats-card-label">Low Stock</div>
                     </div>
                     <div className="stats-card">
                         <div className="stats-card-top">
                             <div className="stats-card-icon danger"><MdLocalShipping /></div>
                         </div>
-                        <div className="stats-card-value">{stats.outOfStockCount}</div>
+                        <div className="stats-card-value">{outOfStockCount}</div>
                         <div className="stats-card-label">Out of Stock</div>
                     </div>
                 </div>

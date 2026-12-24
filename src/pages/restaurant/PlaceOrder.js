@@ -77,20 +77,41 @@ const PlaceOrder = () => {
             const available = allItems.filter(i => i.enabled !== false);
             setItems(available);
             
-            // Sync cart with live inventory prices and vat
+            // Sync cart with live inventory prices, units, conversions, and VAT
             setCart(prevCart => {
                 if (!prevCart.length) return prevCart;
                 let updated = false;
                 const newCart = prevCart.map(cItem => {
                     const invItem = allItems.find(i => i.id === cItem.item_id);
                     if (invItem) {
-                        const newVatRate = invItem.vat_rate != null ? Number(invItem.vat_rate) : (invItem.vat_exempt ? 0 : 20);
-                        const newVatExempt = invItem.vat_exempt || false;
-                        const newSellingPrice = invItem.selling_price || invItem.cost_price || 0;
-                        
-                        if (cItem.vat_rate !== newVatRate || cItem.vat_exempt !== newVatExempt || cItem.selling_price !== newSellingPrice) {
+                        const newVatExempt = Boolean(invItem.vat_exempt);
+                        const newVatRate = newVatExempt ? 0 : (invItem.vat_rate != null ? Number(invItem.vat_rate) : 20);
+                        const newCostPrice = Number(invItem.cost_price) || 0;
+                        const newSellingPrice = invItem.selling_price != null ? Number(invItem.selling_price) : newCostPrice;
+                        const newUnit = invItem.unit || cItem.unit || 'kg';
+                        const newBaseUnit = invItem.base_unit || newUnit;
+                        const newUnitConv = invItem.unit_conversion || cItem.unit_conversion || { has_conversion: false, levels: [], base_factor: 1 };
+
+                        if (
+                            cItem.vat_rate !== newVatRate ||
+                            cItem.vat_exempt !== newVatExempt ||
+                            cItem.selling_price !== newSellingPrice ||
+                            cItem.cost_price !== newCostPrice ||
+                            cItem.unit !== newUnit ||
+                            cItem.base_unit !== newBaseUnit ||
+                            JSON.stringify(cItem.unit_conversion || {}) !== JSON.stringify(newUnitConv)
+                        ) {
                             updated = true;
-                            return { ...cItem, vat_rate: newVatRate, vat_exempt: newVatExempt, selling_price: newSellingPrice };
+                            return {
+                                ...cItem,
+                                vat_rate: newVatRate,
+                                vat_exempt: newVatExempt,
+                                cost_price: newCostPrice,
+                                selling_price: newSellingPrice,
+                                unit: newUnit,
+                                base_unit: newBaseUnit,
+                                unit_conversion: newUnitConv,
+                            };
                         }
                     }
                     return cItem;
@@ -167,10 +188,12 @@ const PlaceOrder = () => {
                 item_type: item.item_type,
                 category_name: item.category_name || '',
                 unit: item.unit || 'kg',
-                cost_price: item.cost_price || 0,
-                selling_price: item.selling_price || item.cost_price || 0,
-                vat_rate: item.vat_rate != null ? Number(item.vat_rate) : (item.vat_exempt ? 0 : 20),
-                vat_exempt: item.vat_exempt || false,
+                base_unit: item.base_unit || item.unit || 'kg',
+                unit_conversion: item.unit_conversion || { has_conversion: false, levels: [], base_factor: 1 },
+                cost_price: Number(item.cost_price) || 0,
+                selling_price: item.selling_price != null ? Number(item.selling_price) : (Number(item.cost_price) || 0),
+                vat_rate: item.vat_exempt ? 0 : (item.vat_rate != null ? Number(item.vat_rate) : 20),
+                vat_exempt: Boolean(item.vat_exempt),
                 quantity: qty,
             }];
         });

@@ -24,7 +24,7 @@ const formatDate = (date) => {
 const formatCurrency = (amt) => `£${(amt || 0).toFixed(2)}`;
 
 const RestaurantInvoices = () => {
-    const { currentUser } = useAuth();
+    const { currentUser, userProfile } = useAuth();
     const [invoices, setInvoices] = useState([]);
     const [loading, setLoading] = useState(true);
     const [searchQuery, setSearchQuery] = useState('');
@@ -38,13 +38,14 @@ const RestaurantInvoices = () => {
     const [currentPage, setCurrentPage] = useState(1);
     const [itemsPerPage, setItemsPerPage] = useState(15);
 
-    const restaurantId = currentUser?.uid;
+    const restaurantId = currentUser?.uid || userProfile?.restaurant_id;
+    const restaurantName = userProfile?.restaurant_name || userProfile?.name || '';
 
     const fetchData = useCallback(async () => {
         if (!restaurantId) return;
         setLoading(true);
         try {
-            const filters = { restaurant_id: restaurantId };
+            const filters = { restaurant_id: restaurantId, restaurant_name: restaurantName };
             if (dateFrom) filters.date_from = dateFrom;
             if (dateTo) filters.date_to = dateTo;
             if (statusFilter !== 'all') filters.status = statusFilter;
@@ -58,7 +59,7 @@ const RestaurantInvoices = () => {
         } finally {
             setLoading(false);
         }
-    }, [restaurantId, dateFrom, dateTo, statusFilter]);
+    }, [restaurantId, restaurantName, dateFrom, dateTo, statusFilter]);
 
     useEffect(() => { fetchData(); }, [fetchData]);
 
@@ -186,6 +187,7 @@ const RestaurantInvoices = () => {
                         <option value="issued">Issued</option>
                         <option value="paid">Paid</option>
                         <option value="draft">Draft</option>
+                        <option value="void">Void / Cancelled</option>
                     </select>
                     <input
                         type="date"

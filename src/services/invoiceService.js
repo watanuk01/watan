@@ -31,6 +31,36 @@ import {
 import { db } from '../firebase';
 import { adjustStock } from './inventoryService';
 import { logAuditEvent, getCurrentActor } from './auditService';
+import { resolveRestaurantIds } from './restaurantInventoryService';
+
+// Date boundary helper: parses YYYY-MM-DD safely in Europe/London day bounds
+// so UK evening timestamps (e.g. 22:03Z) are never cut off when viewed from other timezones.
+const toFilterDate = (val, isEnd = false) => {
+    if (!val) return null;
+    if (val instanceof Date) {
+        const d = new Date(val);
+        if (isEnd) d.setHours(23, 59, 59, 999);
+        else d.setHours(0, 0, 0, 0);
+        return d;
+    }
+    const str = String(val).trim();
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str);
+    if (m) {
+        const [, y, mo, day] = m.map(Number);
+        const h = isEnd ? 23 : 0;
+        const min = isEnd ? 59 : 0;
+        const s = isEnd ? 59 : 0;
+        const ms = isEnd ? 999 : 0;
+        const guess = new Date(y, mo - 1, day, h, min, s, 0);
+        const inTz = new Date(guess.toLocaleString('en-US', { timeZone: 'Europe/London' }));
+        return new Date(guess.getTime() + (guess - inTz) + ms);
+    }
+    const d = new Date(str);
+    if (isNaN(d.getTime())) return null;
+    if (isEnd) d.setHours(23, 59, 59, 999);
+    else d.setHours(0, 0, 0, 0);
+    return d;
+};
 
 // ─── COLLECTIONS ───
 const INVOICES = 'invoices';
@@ -574,22 +604,37 @@ export const updateInvoice = async (invoiceId, updates) => {
  * @returns {{ invoices: Array, aggregated: Object, byDate: Object }}
  */
 export const getConsolidatedData = async (restaurantId, dateFrom, dateTo) => {
-    // 1. Fetch all order invoices for this restaurant
-    const constraints = [
-        where('type', '==', 'order'),
-        where('customer.restaurant_id', '==', restaurantId),
-    ];
+    // 1. Fetch all order invoices across every restaurant alias (UID, slug, trimmed name)
+    const aliases = await resolveRestaurantIds(restaurantId);
+    const cleanAliases = Array.from(new Set(
+        aliases.flatMap(a => [String(a), String(a).trim()]).filter(Boolean)
+    ));
+    const aliasNormSet = new Set(cleanAliases.map(a => a.toLowerCase()));
 
-    const q = query(collection(db, INVOICES), ...constraints);
-    const snap = await getDocs(q);
+    let rawDocs = [];
+    if (cleanAliases.length > 0 && cleanAliases.length <= 10) {
+        const q = query(
+            collection(db, INVOICES),
+            where('type', '==', 'order'),
+            where('customer.restaurant_id', 'in', cleanAliases)
+        );
+        const snap = await getDocs(q);
+        rawDocs = snap.docs;
+    } else {
+        const snap = await getDocs(query(collection(db, INVOICES), where('type', '==', 'order')));
+        rawDocs = snap.docs.filter(d => {
+            const cust = d.data().customer || {};
+            const cid = String(cust.restaurant_id || '').trim().toLowerCase();
+            const cname = String(cust.restaurant_name || cust.name || '').trim().toLowerCase();
+            return aliasNormSet.has(cid) || aliasNormSet.has(cname);
+        });
+    }
 
-    const from = new Date(dateFrom);
-    from.setHours(0, 0, 0, 0);
-    const to = new Date(dateTo);
-    to.setHours(23, 59, 59, 999);
+    const from = toFilterDate(dateFrom, false);
+    const to = toFilterDate(dateTo, true);
 
     // 2. Filter by date range client-side
-    let invoices = snap.docs.map(d => {
+    let invoices = rawDocs.map(d => {
         const data = d.data();
         return {
             id: d.id,
@@ -601,7 +646,10 @@ export const getConsolidatedData = async (restaurantId, dateFrom, dateTo) => {
         };
     }).filter(inv => {
         const invDate = inv.invoice_date || inv.created_at;
-        return invDate && invDate >= from && invDate <= to;
+        if (!invDate) return false;
+        if (from && invDate < from) return false;
+        if (to && invDate > to) return false;
+        return true;
     });
 
     // Sort by date ascending
@@ -683,12 +731,20 @@ export const getConsolidatedData = async (restaurantId, dateFrom, dateTo) => {
  */
 export const getInvoices = async (filters = {}) => {
     const constraints = [];
+    let aliasNormSet = null;
 
     if (filters.type) {
         constraints.push(where('type', '==', filters.type));
     }
-    if (filters.restaurant_id) {
-        constraints.push(where('customer.restaurant_id', '==', filters.restaurant_id));
+    if (filters.restaurant_id || filters.restaurant_name) {
+        const aliases = await resolveRestaurantIds(filters.restaurant_id, filters.restaurant_name || '');
+        const cleanAliases = Array.from(new Set(
+            aliases.flatMap(a => [String(a), String(a).trim()]).filter(Boolean)
+        ));
+        aliasNormSet = new Set(cleanAliases.map(a => a.toLowerCase()));
+        if (cleanAliases.length > 0 && cleanAliases.length <= 10) {
+            constraints.push(where('customer.restaurant_id', 'in', cleanAliases));
+        }
     }
 
     const q = query(collection(db, INVOICES), ...constraints);
@@ -708,16 +764,32 @@ export const getInvoices = async (filters = {}) => {
         };
     });
 
-    // Client-side date filtering
+    if (aliasNormSet && aliasNormSet.size > 0) {
+        invoices = invoices.filter(inv => {
+            const cid = String(inv.customer?.restaurant_id || '').trim().toLowerCase();
+            const cname = String(inv.customer?.restaurant_name || inv.customer?.name || '').trim().toLowerCase();
+            return aliasNormSet.has(cid) || aliasNormSet.has(cname);
+        });
+    }
+
+    // Client-side date filtering (Europe/London safe day bounds)
     if (filters.date_from) {
-        const from = new Date(filters.date_from);
-        from.setHours(0, 0, 0, 0);
-        invoices = invoices.filter(inv => inv.invoice_date && inv.invoice_date >= from);
+        const from = toFilterDate(filters.date_from, false);
+        if (from) {
+            invoices = invoices.filter(inv => {
+                const d = inv.invoice_date || inv.created_at;
+                return d && d >= from;
+            });
+        }
     }
     if (filters.date_to) {
-        const to = new Date(filters.date_to);
-        to.setHours(23, 59, 59, 999);
-        invoices = invoices.filter(inv => inv.invoice_date && inv.invoice_date <= to);
+        const to = toFilterDate(filters.date_to, true);
+        if (to) {
+            invoices = invoices.filter(inv => {
+                const d = inv.invoice_date || inv.created_at;
+                return d && d <= to;
+            });
+        }
     }
     if (filters.status) {
         const targetStatus = filters.status.toLowerCase();
@@ -725,7 +797,7 @@ export const getInvoices = async (filters = {}) => {
     }
 
     // Sort newest first
-    invoices.sort((a, b) => (b.invoice_date || 0) - (a.invoice_date || 0));
+    invoices.sort((a, b) => (b.invoice_date || b.created_at || 0) - (a.invoice_date || a.created_at || 0));
     return invoices;
 };
 
@@ -862,13 +934,25 @@ export const getRestaurantUsers = async () => {
             where('role', 'in', ['restaurant_manager', 'restaurant_manager_non_managed'])
         );
         const snap = await getDocs(q);
-        return snap.docs.map(d => ({
-            id: d.id,
-            name: d.data().restaurant_name || d.data().name || 'Unnamed Restaurant',
-            email: d.data().email || '',
-            phone: d.data().phone || '',
-            address: d.data().address || '',
-        })).sort((a, b) => a.name.localeCompare(b.name));
+        return snap.docs.map(d => {
+            const data = d.data();
+            const restName = (data.restaurant_name || data.name || 'Unnamed Restaurant').trim();
+            const aliases = Array.from(new Set([
+                d.id,
+                data.restaurant_id,
+                restName,
+                data.name,
+            ].filter(Boolean).map(v => String(v).trim().toLowerCase())));
+            return {
+                id: d.id,
+                restaurant_id: data.restaurant_id || d.id,
+                name: restName,
+                aliases,
+                email: data.email || '',
+                phone: data.phone || '',
+                address: data.address || '',
+            };
+        }).sort((a, b) => a.name.localeCompare(b.name));
     } catch (err) {
         console.error('Failed to load restaurants', err);
         return [];

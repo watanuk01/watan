@@ -25,7 +25,7 @@ import {
 import { db } from '../firebase';
 import { deductStockFIFO, adjustStock } from './inventoryService';
 import { generateOrderInvoice, getInvoiceById, updateInvoice } from './invoiceService';
-import { addStockFromDelivery } from './restaurantInventoryService';
+import { addStockFromDelivery, resolveRestaurantIds } from './restaurantInventoryService';
 import { logAuditEvent, getCurrentActor } from './auditService';
 
 // ─── COLLECTION ───
@@ -195,12 +195,20 @@ const convertTimestamp = (ts) => {
  */
 export const getOrders = async (filters = {}) => {
     const constraints = [];
+    let aliasNormSet = null;
 
     if (filters.status) {
         constraints.push(where('status', '==', filters.status));
     }
-    if (filters.restaurant_id) {
-        constraints.push(where('restaurant_id', '==', filters.restaurant_id));
+    if (filters.restaurant_id || filters.restaurant_name) {
+        const aliases = await resolveRestaurantIds(filters.restaurant_id, filters.restaurant_name || '');
+        const cleanAliases = Array.from(new Set(
+            aliases.flatMap(a => [String(a), String(a).trim()]).filter(Boolean)
+        ));
+        aliasNormSet = new Set(cleanAliases.map(a => a.toLowerCase()));
+        if (cleanAliases.length > 0 && cleanAliases.length <= 10) {
+            constraints.push(where('restaurant_id', 'in', cleanAliases));
+        }
     }
 
     const q = query(collection(db, ORDERS), ...constraints);
@@ -218,6 +226,14 @@ export const getOrders = async (filters = {}) => {
         delivered_at: convertTimestamp(d.data().delivered_at),
         cancelled_at: convertTimestamp(d.data().cancelled_at),
     }));
+
+    if (aliasNormSet && aliasNormSet.size > 0) {
+        orders = orders.filter(o => {
+            const rid = String(o.restaurant_id || '').trim().toLowerCase();
+            const rname = String(o.restaurant_name || '').trim().toLowerCase();
+            return aliasNormSet.has(rid) || aliasNormSet.has(rname);
+        });
+    }
 
     // Client-side date filtering
     if (filters.date_from) {
@@ -310,19 +326,54 @@ export const subscribeToOrders = (callback) => {
  * @returns {Function} unsubscribe
  */
 export const subscribeToRestaurantOrders = (restaurantId, callback) => {
-    const constraints = [];
-    if (restaurantId && restaurantId !== 'all') {
-        constraints.push(where('restaurant_id', '==', restaurantId));
-    }
-    const q = query(collection(db, ORDERS), ...constraints);
+    let active = true;
+    let innerUnsub = null;
 
-    return onSnapshot(q, (snap) => {
-        const orders = snap.docs.map(mapOrderDoc);
-        orders.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
-        callback(orders);
-    }, (err) => {
-        console.error('subscribeToRestaurantOrders error:', err);
-    });
+    const start = async () => {
+        if (!restaurantId || restaurantId === 'all') {
+            innerUnsub = onSnapshot(collection(db, ORDERS), (snap) => {
+                const orders = snap.docs.map(mapOrderDoc);
+                orders.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+                callback(orders);
+            }, (err) => {
+                console.error('subscribeToRestaurantOrders error:', err);
+            });
+            return;
+        }
+
+        const aliases = await resolveRestaurantIds(restaurantId);
+        if (!active) return;
+
+        const cleanAliases = Array.from(new Set(
+            aliases.flatMap(a => [String(a), String(a).trim()]).filter(Boolean)
+        ));
+        const aliasNormSet = new Set(cleanAliases.map(a => a.toLowerCase()));
+
+        const q = (cleanAliases.length > 0 && cleanAliases.length <= 10)
+            ? query(collection(db, ORDERS), where('restaurant_id', 'in', cleanAliases))
+            : collection(db, ORDERS);
+
+        innerUnsub = onSnapshot(q, (snap) => {
+            let orders = snap.docs.map(mapOrderDoc);
+            if (cleanAliases.length > 10 || cleanAliases.length === 0) {
+                orders = orders.filter(o =>
+                    aliasNormSet.has(String(o.restaurant_id || '').trim().toLowerCase()) ||
+                    aliasNormSet.has(String(o.restaurant_name || '').trim().toLowerCase())
+                );
+            }
+            orders.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+            callback(orders);
+        }, (err) => {
+            console.error('subscribeToRestaurantOrders error:', err);
+        });
+    };
+
+    start();
+
+    return () => {
+        active = false;
+        if (innerUnsub) innerUnsub();
+    };
 };
 
 /**
@@ -910,7 +961,11 @@ export const addItemsToOrder = async (orderId, newItems) => {
             item_type: item.item_type || 'grocery',
             category_name: item.category_name || '',
             unit: item.unit || 'kg',
+            base_unit: item.base_unit || item.unit || 'kg',
             quantity: item.quantity,
+            base_quantity: item.unit_conversion?.has_conversion
+                ? Math.round(item.quantity * (item.unit_conversion.base_factor || 1) * 100) / 100
+                : item.quantity,
             cost_price: item.cost_price || 0,
             selling_price: item.selling_price || 0,
             vat_rate: itemVatRate,
@@ -920,16 +975,21 @@ export const addItemsToOrder = async (orderId, newItems) => {
         };
     });
 
-    // Merge: if same item exists, add quantities; otherwise add new entry
+    // Merge: if same item exists, add quantities & refresh unit prices; otherwise add new entry
     const mergedItems = [...order.items];
     for (const newItem of processedNewItems) {
         const existingIdx = mergedItems.findIndex(i => i.item_id === newItem.item_id);
         if (existingIdx >= 0) {
-            // Recalculate — remove old contribution, add new combined
+            // Recalculate — remove old contribution, add new combined at latest prices
             subtotal -= mergedItems[existingIdx].line_total;
             vatAmount -= mergedItems[existingIdx].vat_amount;
 
             mergedItems[existingIdx].quantity += newItem.quantity;
+            mergedItems[existingIdx].base_quantity = (Number(mergedItems[existingIdx].base_quantity) || 0) + (Number(newItem.base_quantity) || newItem.quantity);
+            mergedItems[existingIdx].cost_price = newItem.cost_price;
+            mergedItems[existingIdx].selling_price = newItem.selling_price;
+            mergedItems[existingIdx].vat_rate = newItem.vat_rate;
+            mergedItems[existingIdx].vat_exempt = newItem.vat_exempt;
             mergedItems[existingIdx].line_total = mergedItems[existingIdx].selling_price * mergedItems[existingIdx].quantity;
             const rate = mergedItems[existingIdx].vat_exempt ? 0 : (mergedItems[existingIdx].vat_rate ?? 20);
             mergedItems[existingIdx].vat_amount = mergedItems[existingIdx].line_total * (rate / 100);

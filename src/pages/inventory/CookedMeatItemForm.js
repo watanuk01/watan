@@ -8,6 +8,7 @@ import {
     isBaseUnit,
 } from '../../services/inventoryService';
 import UnitConversionBuilder from '../../components/inventory/UnitConversionBuilder';
+import { getAvailableUnits as getMenuAvailableUnits, getConversionToMaster } from '../../services/menuService';
 import { MdClose, MdAdd, MdDelete, MdSearch } from 'react-icons/md';
 import toast from 'react-hot-toast';
 
@@ -131,31 +132,13 @@ const CookedMeatItemForm = ({ item, categories, onSubmit, onClose }) => {
         setRecipe(prev => ({ ...prev, [field]: value }));
     };
 
-    const getAvailableUnits = (item) => {
-        if (!item) return [];
-        const units = [{ label: item.unit, value: item.unit, conversion_to_master: 1 }];
-        if (!item?.unit_conversion?.has_conversion) {
-            if (item.unit === 'kg' || item.unit === 'Kg') {
-                units.push({ label: 'g', value: 'g', conversion_to_master: 0.001 });
-            } else if (item.unit === 'l' || item.unit === 'L' || item.unit === 'liter') {
-                units.push({ label: 'ml', value: 'ml', conversion_to_master: 0.001 });
-            }
-            return units;
-        }
-        let currentFactor = 1;
-        if (item.unit_conversion?.levels) {
-            for (const level of item.unit_conversion.levels) {
-                currentFactor *= level.factor;
-                if (!units.some(u => u.value === level.to)) {
-                    units.push({
-                        label: level.to,
-                        value: level.to,
-                        conversion_to_master: 1 / currentFactor
-                    });
-                }
-            }
-        }
-        return units;
+    const getAvailableUnits = (itemData) => {
+        if (!itemData) return [];
+        return getMenuAvailableUnits(itemData).map(u => ({
+            label: u.label,
+            value: u.value,
+            conversion_to_master: u.factor,
+        }));
     };
 
     const addIngredient = (ingredientItem) => {
@@ -174,6 +157,7 @@ const CookedMeatItemForm = ({ item, categories, onSubmit, onClose }) => {
                     item_type: ingredientItem.item_type,
                     quantity: 0,
                     unit: ingredientItem.unit,
+                    master_unit: ingredientItem.unit,
                     conversion_to_master: 1,
                 },
             ],
@@ -196,12 +180,12 @@ const CookedMeatItemForm = ({ item, categories, onSubmit, onClose }) => {
             ...prev,
             ingredients: prev.ingredients.map((ing, i) => {
                 if (i === index) {
-                    const units = getAvailableUnits(ingredientItem);
-                    const unitObj = units.find(u => u.value === newUnitVal);
+                    const conv = getConversionToMaster(newUnitVal, ingredientItem);
                     return {
                         ...ing,
                         unit: newUnitVal,
-                        conversion_to_master: unitObj ? unitObj.conversion_to_master : 1
+                        master_unit: ingredientItem?.unit || ing.master_unit || '',
+                        conversion_to_master: conv,
                     };
                 }
                 return ing;
@@ -237,7 +221,7 @@ const CookedMeatItemForm = ({ item, categories, onSubmit, onClose }) => {
         for (const ing of recipe.ingredients) {
             const masterItem = ingredientItems.find(i => i.id === ing.item_id);
             if (masterItem) {
-                const conv = ing.conversion_to_master || 1;
+                const conv = getConversionToMaster(ing.unit, masterItem);
                 totalCost += (Number(masterItem.cost_price) || 0) * (Number(ing.quantity) || 0) * conv;
                 totalSelling += (Number(masterItem.selling_price) || 0) * (Number(ing.quantity) || 0) * conv;
             }
@@ -299,6 +283,17 @@ const CookedMeatItemForm = ({ item, categories, onSubmit, onClose }) => {
                 recipe: {
                     ...recipe,
                     base_batch_size: Number(recipe.base_batch_size),
+                    ingredients: recipe.ingredients.map(ing => {
+                        const masterItem = ingredientItems.find(i => i.id === ing.item_id);
+                        return {
+                            ...ing,
+                            quantity: Number(ing.quantity) || 0,
+                            master_unit: masterItem?.unit || ing.master_unit || '',
+                            conversion_to_master: masterItem
+                                ? getConversionToMaster(ing.unit, masterItem)
+                                : (Number(ing.conversion_to_master) || 1),
+                        };
+                    }),
                 },
                 allowed_production_quantities: allowed,
             };

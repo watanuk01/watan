@@ -24,7 +24,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { adjustStock, consumeBatch } from './inventoryService';
-import { getRestaurantItem, adjustRestaurantStock } from './restaurantInventoryService';
+import { getRestaurantItem, adjustRestaurantStock, resolveRestaurantIds } from './restaurantInventoryService';
 import { notifyWasteUpdated, notifyWasteDeleted } from './notificationService';
 import { logAuditEvent } from './auditService';
 
@@ -171,6 +171,7 @@ export const logWasteEvent = async (data) => {
  */
 export const getWasteEvents = async (filters = {}) => {
     const constraints = [];
+    let aliasNormSet = null;
 
     if (!filters.includeDeleted) {
         constraints.push(where('status', '==', 'active'));
@@ -179,7 +180,14 @@ export const getWasteEvents = async (filters = {}) => {
         constraints.push(where('location_type', '==', filters.location_type));
     }
     if (filters.location_id) {
-        constraints.push(where('location_id', '==', filters.location_id));
+        const aliases = await resolveRestaurantIds(filters.location_id);
+        const cleanAliases = Array.from(new Set(
+            aliases.flatMap(a => [String(a), String(a).trim()]).filter(Boolean)
+        ));
+        aliasNormSet = new Set(cleanAliases.map(a => a.toLowerCase()));
+        if (cleanAliases.length > 0 && cleanAliases.length <= 10) {
+            constraints.push(where('location_id', 'in', cleanAliases));
+        }
     }
     if (filters.category) {
         constraints.push(where('category', '==', filters.category));
@@ -198,16 +206,41 @@ export const getWasteEvents = async (filters = {}) => {
         updated_at: d.data().updated_at?.toDate?.() || null,
     }));
 
+    if (aliasNormSet && aliasNormSet.size > 0) {
+        events = events.filter(e =>
+            aliasNormSet.has(String(e.location_id || '').trim().toLowerCase()) ||
+            aliasNormSet.has(String(e.location_name || '').trim().toLowerCase())
+        );
+    }
+
+    const toDateBoundary = (val, isEnd) => {
+        if (!val) return null;
+        if (val instanceof Date) {
+            const d = new Date(val);
+            if (isEnd) d.setHours(23, 59, 59, 999); else d.setHours(0, 0, 0, 0);
+            return d;
+        }
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(val).trim());
+        if (m) {
+            const [, y, mo, day] = m.map(Number);
+            const guess = new Date(y, mo - 1, day, isEnd ? 23 : 0, isEnd ? 59 : 0, isEnd ? 59 : 0, 0);
+            const inTz = new Date(guess.toLocaleString('en-US', { timeZone: 'Europe/London' }));
+            return new Date(guess.getTime() + (guess - inTz) + (isEnd ? 999 : 0));
+        }
+        const d = new Date(val);
+        if (isNaN(d.getTime())) return null;
+        if (isEnd) d.setHours(23, 59, 59, 999); else d.setHours(0, 0, 0, 0);
+        return d;
+    };
+
     // Client-side date filtering
     if (filters.dateFrom) {
-        const from = new Date(filters.dateFrom);
-        from.setHours(0, 0, 0, 0);
-        events = events.filter(e => e.created_at && e.created_at >= from);
+        const from = toDateBoundary(filters.dateFrom, false);
+        if (from) events = events.filter(e => e.created_at && e.created_at >= from);
     }
     if (filters.dateTo) {
-        const to = new Date(filters.dateTo);
-        to.setHours(23, 59, 59, 999);
-        events = events.filter(e => e.created_at && e.created_at <= to);
+        const to = toDateBoundary(filters.dateTo, true);
+        if (to) events = events.filter(e => e.created_at && e.created_at <= to);
     }
 
     // Sort by created_at descending

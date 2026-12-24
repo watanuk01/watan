@@ -711,8 +711,36 @@ const getProductions = async () => {
     return _productionCache;
 };
 
+// Helper to match a restaurant across UID, slug (watan_southall), and trimmed name aliases
+const slugNorm = (s) => String(s || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+
+const matchesRestaurantFilter = (recordId, recordName, targetId, targetName, aliasMap = null) => {
+    if (!targetId && !targetName) return true;
+    const rid = String(recordId || '').trim().toLowerCase();
+    const rname = String(recordName || '').trim().toLowerCase();
+    const tid = String(targetId || '').trim().toLowerCase();
+    const tname = String(targetName || '').trim().toLowerCase();
+
+    const targetAliases = new Set([tid, tname].filter(Boolean));
+    if (aliasMap) {
+        const extra = (tid && aliasMap.get(tid)) || (tname && aliasMap.get(tname));
+        if (extra) extra.forEach(a => targetAliases.add(a));
+    }
+
+    if (rid && targetAliases.has(rid)) return true;
+    if (rname && targetAliases.has(rname)) return true;
+
+    const ridNorm = slugNorm(rid);
+    const rnameNorm = slugNorm(rname);
+    const tidNorm = slugNorm(tid);
+    const tnameNorm = slugNorm(tname);
+    if (tidNorm && (ridNorm === tidNorm || rnameNorm === tidNorm)) return true;
+    if (tnameNorm && (rnameNorm === tnameNorm || ridNorm === tnameNorm)) return true;
+    return false;
+};
+
 // Apply filters to an array of records (must have created_at as Date)
-const applyFilters = (rows, { dateFrom, dateTo, restaurantId, restaurantName } = {}) =>
+const applyFilters = (rows, { dateFrom, dateTo, restaurantId, restaurantName } = {}, aliasMap = null) =>
     rows.filter(r => {
         const ca = r.created_at;
 
@@ -723,17 +751,10 @@ const applyFilters = (rows, { dateFrom, dateTo, restaurantId, restaurantName } =
         if (dateTo && ca && ca > dateTo) return false;
 
         if (restaurantId || restaurantName) {
-            const rid = (r.restaurant_id || r.location_id || r.id || '').toLowerCase();
-            const rname = (r.restaurant_name || r.location_name || r.name || '').toLowerCase();
-            const targetId = (restaurantId || '').toLowerCase();
-            const targetName = (restaurantName || '').toLowerCase();
-
-            // If record specifies a restaurant, enforce matching
+            const rid = r.restaurant_id || r.location_id || r.id || '';
+            const rname = r.restaurant_name || r.location_name || r.name || '';
             if (rid || rname) {
-                const matchesId = targetId && (rid === targetId || rname === targetId || rid.includes(targetId) || targetId.includes(rid));
-                const matchesName = targetName && (rname === targetName || rid === targetName || rname.includes(targetName) || targetName.includes(rname));
-
-                if (!matchesId && !matchesName) return false;
+                if (!matchesRestaurantFilter(rid, rname, restaurantId, restaurantName, aliasMap)) return false;
             }
             // If record has no restaurant field (e.g. Central Kitchen PO), include it as shared CK supply
         }
@@ -829,15 +850,9 @@ export const fetchDashboardMetrics = async (filters = {}) => {
         if (filters.restaurantId || filters.restaurantName) {
             const invRestId = inv.customer?.restaurant_id || '';
             const invRestName = inv.customer?.restaurant_name || inv.customer?.name || '';
-
-            let matches = false;
-            if (filters.restaurantId && invRestId) {
-                matches = invRestId === filters.restaurantId;
+            if (!matchesRestaurantFilter(invRestId, invRestName, filters.restaurantId, filters.restaurantName)) {
+                return false;
             }
-            if (!matches && filters.restaurantName && invRestName) {
-                matches = invRestName === filters.restaurantName;
-            }
-            if (!matches) return false;
         }
 
         if (inv.status === 'void') return false;
@@ -1520,10 +1535,17 @@ export const fetchRestaurantDirectory = async () => {
 
     return usersSnap.docs.map(d => {
         const u = { id: d.id, ...d.data() };
-        const rName = u.restaurant_name || u.name;
+        const rName = (u.restaurant_name || u.name || '').trim();
+        const rSlug = (u.restaurant_id || '').trim();
 
-        const orders = allOrders.filter(o => o.restaurant_id === u.id || o.restaurant_name === rName);
-        const waste = allWaste.filter(w => w.location_id === u.id || w.location_name === rName);
+        const orders = allOrders.filter(o =>
+            matchesRestaurantFilter(o.restaurant_id, o.restaurant_name, u.id, rName) ||
+            (rSlug && matchesRestaurantFilter(o.restaurant_id, o.restaurant_name, rSlug, rName))
+        );
+        const waste = allWaste.filter(w =>
+            matchesRestaurantFilter(w.location_id, w.location_name, u.id, rName) ||
+            (rSlug && matchesRestaurantFilter(w.location_id, w.location_name, rSlug, rName))
+        );
 
         const totalOrderValue = orders.reduce((s, o) => s + (o.total || 0), 0);
         const totalWasteValue = waste.reduce((s, w) => s + (w.total_value || w.estimated_value || 0), 0);

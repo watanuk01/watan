@@ -76,6 +76,22 @@ const formatDate = (date) => {
 };
 const formatCurrency = (amt) => `£${(amt || 0).toFixed(2)}`;
 
+const parseDateBoundary = (dateStr, isEnd = false) => {
+    if (!dateStr) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr).trim());
+    if (m) {
+        const [, y, mo, day] = m.map(Number);
+        const guess = new Date(y, mo - 1, day, isEnd ? 23 : 0, isEnd ? 59 : 0, isEnd ? 59 : 0, 0);
+        const inTz = new Date(guess.toLocaleString('en-US', { timeZone: 'Europe/London' }));
+        return new Date(guess.getTime() + (guess - inTz) + (isEnd ? 999 : 0));
+    }
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return null;
+    if (isEnd) d.setHours(23, 59, 59, 999);
+    else d.setHours(0, 0, 0, 0);
+    return d;
+};
+
 const InvoicesPage = () => {
     const location = useLocation();
     const navigate = useNavigate();
@@ -189,7 +205,19 @@ const InvoicesPage = () => {
         let combined = [...invoices, ...productionInvoices];
         if (typeFilter === 'order') combined = combined.filter(i => i.type === 'order');
         else if (typeFilter === 'production') combined = combined.filter(i => i.type === 'production');
-        if (filters.restaurant_id) combined = combined.filter(i => i.customer?.restaurant_id === filters.restaurant_id);
+        if (filters.restaurant_id && typeFilter !== 'production') {
+            const selectedRest = restaurants.find(r => r.id === filters.restaurant_id);
+            const aliasSet = new Set(
+                selectedRest?.aliases?.length
+                    ? selectedRest.aliases
+                    : [String(filters.restaurant_id).trim().toLowerCase()]
+            );
+            combined = combined.filter(i => {
+                const cid = String(i.customer?.restaurant_id || '').trim().toLowerCase();
+                const cname = String(i.customer?.restaurant_name || i.customer?.name || '').trim().toLowerCase();
+                return aliasSet.has(cid) || aliasSet.has(cname);
+            });
+        }
         if (filters.status) {
             const targetStatus = filters.status.toLowerCase();
             combined = combined.filter(i => (i.status || 'issued').toLowerCase() === targetStatus);
@@ -205,8 +233,8 @@ const InvoicesPage = () => {
     // ─── PERIOD GROUPS FOR CONSOLIDATED (with optional custom date filter) ───
     const consolidatedGroups = (() => {
         let src = consolidatedType === 'order' ? allOrderInvoices : allProdInvoices;
-        if (customDateFrom) { const from = new Date(customDateFrom); from.setHours(0, 0, 0, 0); src = src.filter(inv => { const d = inv.invoice_date || inv.production_date; return d && d >= from; }); }
-        if (customDateTo) { const to = new Date(customDateTo); to.setHours(23, 59, 59, 999); src = src.filter(inv => { const d = inv.invoice_date || inv.production_date; return d && d <= to; }); }
+        if (customDateFrom) { const from = parseDateBoundary(customDateFrom, false); if (from) src = src.filter(inv => { const d = inv.invoice_date || inv.production_date; return d && d >= from; }); }
+        if (customDateTo) { const to = parseDateBoundary(customDateTo, true); if (to) src = src.filter(inv => { const d = inv.invoice_date || inv.production_date; return d && d <= to; }); }
         return groupInvoicesByPeriod(src, consolidatedPeriod);
     })();
 
@@ -304,10 +332,23 @@ const InvoicesPage = () => {
                             </select>
                         )}
                         <select className="form-input" value={filters.status} onChange={e => setFilters(f => ({ ...f, status: e.target.value }))} style={{ maxWidth: 130 }}>
-                            <option value="">All Status</option><option value="issued">Issued</option><option value="paid">Paid</option><option value="draft">Draft</option>
+                            <option value="">All Status</option><option value="issued">Issued</option><option value="paid">Paid</option><option value="draft">Draft</option><option value="void">Void / Cancelled</option>
                         </select>
                         <input type="date" className="form-input" value={filters.dateFrom} onChange={e => setFilters(f => ({ ...f, dateFrom: e.target.value }))} style={{ maxWidth: 155 }} />
                         <input type="date" className="form-input" value={filters.dateTo} onChange={e => setFilters(f => ({ ...f, dateTo: e.target.value }))} style={{ maxWidth: 155 }} />
+                        {(searchQuery || typeFilter !== 'all' || filters.restaurant_id || filters.status || filters.dateFrom || filters.dateTo) && (
+                            <button
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => {
+                                    setSearchQuery('');
+                                    setTypeFilter('all');
+                                    setFilters({ restaurant_id: '', dateFrom: '', dateTo: '', status: '' });
+                                }}
+                                style={{ whiteSpace: 'nowrap' }}
+                            >
+                                ✕ Clear
+                            </button>
+                        )}
                     </div>
                 </div>
                 <div className="card">

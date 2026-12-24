@@ -28,6 +28,7 @@ import { db } from '../firebase';
 import { addBatch, generateBatchNumber } from './inventoryService';
 import { addStockFromDelivery } from './restaurantInventoryService';
 import { logAuditEvent, getCurrentActor } from './auditService';
+import { propagateMasterItemUpdates } from './priceSyncService';
 
 // ─── COLLECTION ───
 const PURCHASE_ORDERS = 'purchase_orders';
@@ -270,6 +271,20 @@ export const receivePurchaseOrder = async (orderId, receivedItems, receivedBy = 
         }
     }
 
+    // Propagate CK cost updates after receiving a CK PO
+    if (!orderData.restaurant_id) {
+        const updatedCkIds = updatedItems
+            .filter(i => (Number(i.received_quantity) || 0) > 0 && i.item_id)
+            .map(i => i.item_id);
+        if (updatedCkIds.length > 0) {
+            try {
+                await propagateMasterItemUpdates(updatedCkIds);
+            } catch (syncErr) {
+                console.warn('PO price propagation warning:', syncErr);
+            }
+        }
+    }
+
     // If this is a restaurant purchase order, add received items to restaurant inventory
     if (orderData.restaurant_id) {
         const restLines = updatedItems
@@ -435,6 +450,20 @@ export const updatePurchaseOrder = async (orderId, editData) => {
                 });
             } catch (e) {
                 console.error('Failed to adjust grocery stock:', e);
+            }
+        }
+    }
+
+    // Propagate CK cost changes across dependent inventory/menus when PO quantities/prices are edited
+    if (!order.restaurant_id) {
+        const touchedIds = newItems
+            .filter(nl => nl.item_id && (wasReceived || (Number(nl.received_quantity) || 0) > 0))
+            .map(nl => nl.item_id);
+        if (touchedIds.length > 0) {
+            try {
+                await propagateMasterItemUpdates(touchedIds);
+            } catch (syncErr) {
+                console.warn('PO update price propagation warning:', syncErr);
             }
         }
     }

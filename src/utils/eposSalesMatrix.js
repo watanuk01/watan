@@ -109,13 +109,13 @@ export function buildEposSalesMatrix(filteredEvents, menuItems, inventoryItems) 
                 p.name?.toLowerCase() === portionName.toLowerCase()
             ) || mi?.portions?.[0];
 
-            // Selling price: prefer what's stored in result, then live menu item
+            // Selling price: keep snapshot from EPOS sale (with live fallback); Cost price: prefer live recalculated menu portion cost
             const sellingPrice = r.portion_selling_price
-                || matchedPortion?.selling_price
-                || 0;
-            const costPrice = r.portion_cost_price
-                || matchedPortion?.cost_price
-                || 0;
+                ?? matchedPortion?.selling_price
+                ?? 0;
+            const costPrice = matchedPortion?.cost_price != null
+                ? Number(matchedPortion.cost_price)
+                : (r.portion_cost_price || 0);
 
             const qtySold = r.quantity_sold || 0;
 
@@ -181,11 +181,7 @@ export function buildEposSalesMatrix(filteredEvents, menuItems, inventoryItems) 
 
     // ── Finalise menu sales rows ───────────────────────────────────────────
     const menuSalesRows = Object.values(menuSalesMap).map(row => {
-        const invSellPrice = row.portion_selling_price > 0
-            ? null  // For full menu items, inv price comes from the deductions aggregation
-            : 0;
-
-        const markup = (row.portion_selling_price && row.portion_cost_price != null)
+        const markup = (row.portion_selling_price != null && row.portion_cost_price != null)
             ? row.portion_selling_price - row.portion_cost_price
             : null;
 

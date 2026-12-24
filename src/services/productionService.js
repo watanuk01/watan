@@ -1112,16 +1112,34 @@ export const getProductionInvoices = async (filters = {}) => {
         };
     });
 
+    const toLondonBound = (val, isEnd) => {
+        if (!val) return null;
+        if (val instanceof Date) {
+            const d = new Date(val);
+            if (isEnd) d.setHours(23, 59, 59, 999); else d.setHours(0, 0, 0, 0);
+            return d;
+        }
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(val).trim());
+        if (m) {
+            const [, y, mo, day] = m.map(Number);
+            const guess = new Date(y, mo - 1, day, isEnd ? 23 : 0, isEnd ? 59 : 0, isEnd ? 59 : 0, 0);
+            const inTz = new Date(guess.toLocaleString('en-US', { timeZone: 'Europe/London' }));
+            return new Date(guess.getTime() + (guess - inTz) + (isEnd ? 999 : 0));
+        }
+        const d = new Date(val);
+        if (isNaN(d.getTime())) return null;
+        if (isEnd) d.setHours(23, 59, 59, 999); else d.setHours(0, 0, 0, 0);
+        return d;
+    };
+
     // Date range filter
     if (filters.dateFrom) {
-        const from = new Date(filters.dateFrom);
-        from.setHours(0, 0, 0, 0);
-        invoices = invoices.filter(inv => inv.production_date && inv.production_date >= from);
+        const from = toLondonBound(filters.dateFrom, false);
+        if (from) invoices = invoices.filter(inv => inv.production_date && inv.production_date >= from);
     }
     if (filters.dateTo) {
-        const to = new Date(filters.dateTo);
-        to.setHours(23, 59, 59, 999);
-        invoices = invoices.filter(inv => inv.production_date && inv.production_date <= to);
+        const to = toLondonBound(filters.dateTo, true);
+        if (to) invoices = invoices.filter(inv => inv.production_date && inv.production_date <= to);
     }
 
     // Sort newest first

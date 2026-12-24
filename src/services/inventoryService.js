@@ -27,6 +27,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { logAuditEvent } from './auditService';
+import { propagateMasterItemUpdates } from './priceSyncService';
 
 // ─── COLLECTIONS ───
 const CATEGORIES = 'inventory_categories';
@@ -508,6 +509,17 @@ export const updateItem = async (id, data) => {
     // Clean undefined values
     Object.keys(updateData).forEach(k => updateData[k] === undefined && delete updateData[k]);
     await updateDoc(itemRef, updateData);
+
+    // Propagate price/unit/conversion/name changes immediately across cooked recipes, restaurant inventory, and menus
+    const syncRelevantFields = ['cost_price', 'selling_price', 'vat_rate', 'vat_exempt', 'unit', 'base_unit', 'unit_conversion', 'name', 'category_name'];
+    if (syncRelevantFields.some(f => f in updateData)) {
+        try {
+            await propagateMasterItemUpdates(id);
+        } catch (syncErr) {
+            console.warn('Price propagation warning:', syncErr);
+        }
+    }
+
     await logAuditEvent({
         action: 'item_updated',
         category: 'inventory',

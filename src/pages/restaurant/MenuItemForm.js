@@ -104,27 +104,69 @@ const MenuItemForm = ({ isOpen, onClose, onSaved, editItem, restaurantId }) => {
                     getCKItems(),
                 ]);
 
-                // Build CK item lookup by doc ID for unit_conversion enrichment
+                // Build CK item lookup by doc ID for live pricing & unit_conversion enrichment
                 const ckMap = {};
                 ckItems.forEach(ck => { ckMap[ck.id] = ck; });
 
-                // Enrich restaurant inventory items with CK unit_conversion & base_unit
+                // Enrich restaurant inventory items with live CK prices, units & conversions
                 const enrichedInv = inv.map(item => {
                     const ckItem = ckMap[item.item_id];
                     if (ckItem) {
                         return {
                             ...item,
-                            // Prefer CK unit_conversion (source of truth) over restaurant copy
+                            cost_price: Number(ckItem.cost_price) || 0,
+                            selling_price: Number(ckItem.selling_price) || 0,
+                            unit: ckItem.unit || item.unit || 'kg',
                             unit_conversion: ckItem.unit_conversion || item.unit_conversion || { has_conversion: false, levels: [], base_factor: 1 },
-                            base_unit: ckItem.base_unit || item.base_unit || item.unit,
+                            base_unit: ckItem.base_unit || ckItem.unit || item.base_unit || item.unit,
                         };
                     }
                     return item;
                 });
 
+                const filteredMenus = menus.filter(m => m.id !== editItem?.id);
                 setInventoryItems(enrichedInv);
-                // Exclude current item from composable list
-                setExistingMenuItems(menus.filter(m => m.id !== editItem?.id));
+                setExistingMenuItems(filteredMenus);
+
+                // Refresh open editItem recipe/sub_items against live prices & conversions immediately
+                if (editItem?.portions?.length) {
+                    const liveInvMap = {};
+                    enrichedInv.forEach(it => { liveInvMap[it.item_id || it.id] = it; });
+                    const liveMenuMap = {};
+                    filteredMenus.forEach(m => { liveMenuMap[m.id] = m; });
+
+                    setPortions(prev => prev.map(p => {
+                        const refreshedRecipe = (p.recipe || []).map(r => {
+                            const invItem = liveInvMap[r.item_id];
+                            if (!invItem) return r;
+                            const conv = getConversionToMaster(r.unit, invItem);
+                            const liveCost = Number(invItem.cost_price) || 0;
+                            const nextIng = {
+                                ...r,
+                                item_name: invItem.item_name || r.item_name,
+                                master_unit: invItem.unit || invItem.base_unit || r.master_unit || '',
+                                conversion_to_master: conv,
+                                cost_price: liveCost,
+                            };
+                            nextIng.line_cost = calcIngredientCost(nextIng);
+                            return nextIng;
+                        });
+                        const refreshedSubs = (p.sub_items || []).map(sub => {
+                            const subMenu = liveMenuMap[sub.menu_item_id];
+                            const subPortion = (sub.portion_id
+                                ? subMenu?.portions?.find(pp => pp.id === sub.portion_id)
+                                : null) || subMenu?.portions?.[0];
+                            if (!subPortion) return sub;
+                            return {
+                                ...sub,
+                                menu_item_name: subMenu?.name || sub.menu_item_name,
+                                portion_name: subPortion.name || sub.portion_name,
+                                cost: Number(subPortion.cost_price) || 0,
+                            };
+                        });
+                        return recalcPortionCost({ ...p, recipe: refreshedRecipe, sub_items: refreshedSubs });
+                    }));
+                }
             } catch {
                 toast.error('Failed to load inventory');
             } finally {
@@ -132,7 +174,7 @@ const MenuItemForm = ({ isOpen, onClose, onSaved, editItem, restaurantId }) => {
             }
         };
         load();
-    }, [restaurantId, isOpen, editItem?.id]);
+    }, [restaurantId, isOpen, editItem?.id, editItem?.portions?.length]);
 
     // Close picker on outside click
     useEffect(() => {

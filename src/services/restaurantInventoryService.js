@@ -27,6 +27,7 @@ import {
 import { db } from '../firebase';
 import { createBroadcastNotification } from './notificationService';
 import { logAuditEvent } from './auditService';
+import { buildRestaurantSyncPatch, overlayMasterPricing } from './priceSyncService';
 
 // ─── COLLECTION ───
 const REST_INVENTORY = 'restaurant_inventory';
@@ -133,51 +134,59 @@ export const getRestaurantInventory = async (restaurantId, filters = {}) => {
         last_delivery_date: d.data().last_delivery_date?.toDate?.() || null,
     }));
 
-    // Enrich items missing category_name from CK items + categories collections
-    const missingCategoryItems = items.filter(i => !i.category_name);
-    if (missingCategoryItems.length > 0) {
+    // Always enrich & sync live master prices, units, conversions, VAT, and category_name from CK items
+    if (items.length > 0) {
         try {
-            // Load categories lookup (category_id → category name)
-            const catSnap = await getDocs(collection(db, CATEGORIES));
+            const [catSnap, ckSnap] = await Promise.all([
+                getDocs(collection(db, CATEGORIES)),
+                getDocs(collection(db, ITEMS)),
+            ]);
             const catMap = {};
             catSnap.docs.forEach(d => { catMap[d.id] = d.data().name || ''; });
 
-            // Load CK items and resolve category_name via category_id if needed
-            const ckSnap = await getDocs(collection(db, ITEMS));
-            const ckMapById = {};   // CK item doc ID → resolved category name
-            const ckMapByName = {}; // CK item name (lowercase) → resolved category name
+            const ckMapById = {};
+            const ckMapByNameType = {};
+            const ckMapByName = {};
             ckSnap.docs.forEach(d => {
-                const data = d.data();
-                const resolvedCat = data.category_name || catMap[data.category_id] || '';
-                if (resolvedCat) {
-                    ckMapById[d.id] = resolvedCat;
-                    if (data.name) {
-                        ckMapByName[data.name.toLowerCase()] = resolvedCat;
-                    }
+                const data = { id: d.id, ...d.data() };
+                ckMapById[d.id] = data;
+                if (data.name) {
+                    const lowName = data.name.toLowerCase().trim();
+                    ckMapByNameType[`${lowName}::${(data.item_type || '').toLowerCase()}`] = data;
+                    if (!ckMapByName[lowName]) ckMapByName[lowName] = data;
                 }
             });
 
-            const batch = writeBatch(db);
-            let batchCount = 0;
+            const syncOps = [];
             items = items.map(item => {
-                if (!item.category_name) {
-                    const resolved = (item.item_id && ckMapById[item.item_id])
-                        || (item.item_name && ckMapByName[item.item_name.toLowerCase()])
-                        || '';
-                    if (resolved) {
-                        batch.update(doc(db, REST_INVENTORY, item.id), { category_name: resolved });
-                        batchCount++;
-                        return { ...item, category_name: resolved };
-                    }
+                const lowName = (item.item_name || '').toLowerCase().trim();
+                const ckMaster = (item.item_id && ckMapById[item.item_id])
+                    || (lowName && ckMapByNameType[`${lowName}::${(item.item_type || '').toLowerCase()}`])
+                    || (lowName && ckMapByName[lowName])
+                    || null;
+                if (!ckMaster) return item;
+
+                const patch = buildRestaurantSyncPatch(item, ckMaster, catMap);
+                if (patch) {
+                    syncOps.push({ ref: doc(db, REST_INVENTORY, item.id), data: { ...patch, last_updated: serverTimestamp() } });
                 }
-                return item;
+                return overlayMasterPricing(item, ckMaster, catMap);
             });
-            if (batchCount > 0) {
-                await batch.commit();
-                console.log(`Enriched ${batchCount} restaurant inventory items with category_name`);
+
+            // Persist drifted fields in chunked batches so stored docs also match CK master
+            if (syncOps.length > 0) {
+                try {
+                    for (let i = 0; i < syncOps.length; i += 450) {
+                        const batch = writeBatch(db);
+                        syncOps.slice(i, i + 450).forEach(op => batch.update(op.ref, op.data));
+                        await batch.commit();
+                    }
+                } catch (syncErr) {
+                    console.warn('Background restaurant inventory price sync skipped:', syncErr.message || syncErr);
+                }
             }
         } catch (err) {
-            console.error('Failed to enrich category_name from CK items:', err);
+            console.error('Failed to enrich restaurant inventory from CK master items:', err);
         }
     }
 
@@ -338,11 +347,41 @@ export const addStockFromDelivery = async (restaurantId, orderItems, orderNumber
         }
     }
 
+    // Load CK master items so delivered restaurant items always inherit live CK master prices, VAT, and unit conversions
+    const ckById = {};
+    const ckByNameType = {};
+    try {
+        const ckSnap = await getDocs(collection(db, ITEMS));
+        ckSnap.docs.forEach(d => {
+            const data = { id: d.id, ...d.data() };
+            ckById[d.id] = data;
+            if (data.name) {
+                ckByNameType[`${data.name.toLowerCase().trim()}::${(data.item_type || '').toLowerCase()}`] = data;
+            }
+        });
+    } catch (e) { /* non-fatal fallback */ }
+
     const updatedDocTotals = new Map();
     for (const item of groupedByKey.values()) {
         // Check if this item already exists in restaurant inventory
         const existing = await getRestaurantItem(restaurantId, item, item.item_name);
         const itemQty = Math.round(Number(item.quantity || 0) * 100) / 100;
+        const ckMaster = (item.item_id && ckById[item.item_id])
+            || (existing?.item_id && ckById[existing.item_id])
+            || ckByNameType[`${(item.item_name || '').toLowerCase().trim()}::${(item.item_type || '').toLowerCase()}`]
+            || null;
+
+        const resolvedCost = ckMaster
+            ? (Number(ckMaster.cost_price) || 0)
+            : (item.cost_price != null ? Number(item.cost_price) : Number(existing?.cost_price || 0));
+        const resolvedSell = ckMaster
+            ? (Number(ckMaster.selling_price) || 0)
+            : (item.selling_price != null ? Number(item.selling_price) : Number(existing?.selling_price || 0));
+        const resolvedVatExempt = ckMaster ? Boolean(ckMaster.vat_exempt) : Boolean(item.vat_exempt ?? existing?.vat_exempt);
+        const resolvedVatRate = resolvedVatExempt ? 0 : (ckMaster?.vat_rate != null ? Number(ckMaster.vat_rate) : (item.vat_rate ?? existing?.vat_rate ?? 0));
+        const resolvedUnit = ckMaster?.unit || item.unit || existing?.unit || 'kg';
+        const resolvedBaseUnit = ckMaster?.base_unit || ckMaster?.unit || item.base_unit || resolvedUnit;
+        const resolvedConv = ckMaster?.unit_conversion || item.unit_conversion || existing?.unit_conversion || { has_conversion: false, levels: [], base_factor: 1 };
 
         if (existing) {
             const prevAccum = updatedDocTotals.get(existing.id) || 0;
@@ -354,43 +393,48 @@ export const addStockFromDelivery = async (restaurantId, orderItems, orderNumber
             const ref = doc(db, REST_INVENTORY, existing.id);
             const patch = {
                 current_stock: increment(totalAdd),
-                cost_price: item.cost_price || existing.cost_price || 0,
-                selling_price: item.selling_price || existing.selling_price || 0,
-                category_name: item.category_name || existing.category_name || '',
+                cost_price: resolvedCost,
+                selling_price: resolvedSell,
+                vat_exempt: resolvedVatExempt,
+                vat_rate: resolvedVatRate,
+                unit: resolvedUnit,
+                base_unit: resolvedBaseUnit,
+                unit_conversion: resolvedConv,
+                category_name: ckMaster?.category_name || item.category_name || existing.category_name || '',
                 last_delivery_date: serverTimestamp(),
                 last_delivery_order: orderNumber,
                 last_updated: serverTimestamp(),
             };
             // Backfill CK item_id onto legacy/seeded docs so EPOS deductions always match
-            if (!existing.item_id && item.item_id) {
-                patch.item_id = item.item_id;
+            if (!existing.item_id && (ckMaster?.id || item.item_id)) {
+                patch.item_id = ckMaster?.id || item.item_id;
             }
             batch.set(ref, patch, { merge: true });
-            results.push({ item_id: item.item_id, action: 'incremented', quantity: itemQty, newStock });
+            results.push({ item_id: ckMaster?.id || item.item_id, action: 'incremented', quantity: itemQty, newStock });
         } else {
             // Create new inventory record
             const ref = doc(collection(db, REST_INVENTORY));
             batch.set(ref, {
                 restaurant_id: primaryRestId,
-                item_id: item.item_id || ref.id,
-                item_name: item.item_name || '',
-                item_type: item.item_type || 'grocery',
-                category_name: item.category_name || '',
-                unit: item.unit || 'kg',
-                base_unit: item.base_unit || item.unit || 'kg',
-                unit_conversion: item.unit_conversion || { has_conversion: false, levels: [], base_factor: 1 },
+                item_id: ckMaster?.id || item.item_id || ref.id,
+                item_name: ckMaster?.name || item.item_name || '',
+                item_type: ckMaster?.item_type || item.item_type || 'grocery',
+                category_name: ckMaster?.category_name || item.category_name || '',
+                unit: resolvedUnit,
+                base_unit: resolvedBaseUnit,
+                unit_conversion: resolvedConv,
                 current_stock: itemQty,
-                cost_price: item.cost_price || 0,
-                selling_price: item.selling_price || 0,
-                vat_rate: item.vat_rate || 0,
-                vat_exempt: item.vat_exempt || false,
+                cost_price: resolvedCost,
+                selling_price: resolvedSell,
+                vat_rate: resolvedVatRate,
+                vat_exempt: resolvedVatExempt,
                 low_stock_threshold: 5,
                 last_delivery_date: serverTimestamp(),
                 last_delivery_order: orderNumber,
                 last_updated: serverTimestamp(),
                 created_at: serverTimestamp(),
             });
-            results.push({ item_id: item.item_id, action: 'created', quantity: itemQty });
+            results.push({ item_id: ckMaster?.id || item.item_id, action: 'created', quantity: itemQty });
         }
     }
 
