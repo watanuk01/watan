@@ -622,6 +622,8 @@ const WatanStaffIntegrationSection = () => {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [busy, setBusy] = useState(false);
+    const [unlocked, setUnlocked] = useState(false);
+    const [errorMsg, setErrorMsg] = useState('');
 
     useEffect(() => {
         waitForWatanStaffAuthReady().then(u => setWsUser(u)).catch(() => {});
@@ -629,6 +631,7 @@ const WatanStaffIntegrationSection = () => {
 
     const handleConnect = async (e) => {
         e.preventDefault();
+        setErrorMsg('');
         setBusy(true);
         try {
             const u = await connectWatanStaff(email, password);
@@ -636,7 +639,9 @@ const WatanStaffIntegrationSection = () => {
             setPassword('');
             toast.success(`Connected to WatanStaff (${u.email})`);
         } catch (err) {
-            toast.error(err.message || 'Failed to connect WatanStaff');
+            const msg = err.message || 'Failed to connect WatanStaff';
+            setErrorMsg(msg);
+            toast.error(msg);
         } finally {
             setBusy(false);
         }
@@ -678,33 +683,64 @@ const WatanStaffIntegrationSection = () => {
             </div>
 
             {!wsUser && (
-                <form onSubmit={handleConnect} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 'var(--space-3)', alignItems: 'end', marginTop: 'var(--space-4)' }}>
-                    <div className="form-group" style={{ margin: 0 }}>
-                        <label className="form-label">WatanStaff Admin Email</label>
-                        <input
-                            type="email"
-                            className="form-input"
-                            placeholder="rahulbadugu22@gmail.com"
-                            value={email}
-                            onChange={e => setEmail(e.target.value)}
-                            required
-                        />
+                <div style={{ marginTop: 'var(--space-4)' }}>
+                    <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 8 }}>
+                        Use your <strong>WatanStaff (watanstaff.com)</strong> Admin login (e.g. <code>rahulbadugu22@gmail.com</code>) &mdash; not your Central Kitchen login.
                     </div>
-                    <div className="form-group" style={{ margin: 0 }}>
-                        <label className="form-label">WatanStaff Password</label>
-                        <input
-                            type="password"
-                            className="form-input"
-                            placeholder="••••••••"
-                            value={password}
-                            onChange={e => setPassword(e.target.value)}
-                            required
-                        />
-                    </div>
-                    <button type="submit" className="btn btn-primary btn-md" disabled={busy}>
-                        {busy ? 'Connecting...' : 'Connect WatanStaff'}
-                    </button>
-                </form>
+                    {errorMsg && (
+                        <div style={{
+                            marginBottom: 10,
+                            padding: '8px 12px',
+                            borderRadius: 8,
+                            background: 'rgba(239, 68, 68, 0.12)',
+                            border: '1px solid rgba(239, 68, 68, 0.35)',
+                            color: '#fca5a5',
+                            fontSize: 12,
+                            lineHeight: 1.45,
+                        }}>
+                            {errorMsg}
+                        </div>
+                    )}
+                    <form onSubmit={handleConnect} autoComplete="off" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 'var(--space-3)', alignItems: 'end' }}>
+                        <div className="form-group" style={{ margin: 0 }}>
+                            <label className="form-label" htmlFor="ws_settings_email">WatanStaff Admin Email</label>
+                            <input
+                                id="ws_settings_email"
+                                name="ws_settings_email_field"
+                                type="email"
+                                autoComplete="off"
+                                readOnly={!unlocked}
+                                onFocus={() => setUnlocked(true)}
+                                onMouseDown={() => setUnlocked(true)}
+                                className="form-input"
+                                placeholder="e.g. rahulbadugu22@gmail.com"
+                                value={email}
+                                onChange={e => setEmail(e.target.value)}
+                                required
+                            />
+                        </div>
+                        <div className="form-group" style={{ margin: 0 }}>
+                            <label className="form-label" htmlFor="ws_settings_password">WatanStaff Password</label>
+                            <input
+                                id="ws_settings_password"
+                                name="ws_settings_password_field"
+                                type="password"
+                                autoComplete="new-password"
+                                readOnly={!unlocked}
+                                onFocus={() => setUnlocked(true)}
+                                onMouseDown={() => setUnlocked(true)}
+                                className="form-input"
+                                placeholder="Enter WatanStaff password"
+                                value={password}
+                                onChange={e => setPassword(e.target.value)}
+                                required
+                            />
+                        </div>
+                        <button type="submit" className="btn btn-primary btn-md" disabled={busy}>
+                            {busy ? 'Connecting...' : 'Connect WatanStaff'}
+                        </button>
+                    </form>
+                </div>
             )}
         </div>
     );

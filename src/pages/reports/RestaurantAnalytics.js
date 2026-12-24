@@ -95,6 +95,7 @@ const RestaurantAnalytics = () => {
     const [expenseModalCat, setExpenseModalCat] = useState(null); // null | 'payroll' | 'utilities' | 'other' | 'all'
     const [batchModalOpen, setBatchModalOpen] = useState(false);
     const [unmappedModalOpen, setUnmappedModalOpen] = useState(false);
+    const [wasteModalOpen, setWasteModalOpen] = useState(false);
 
     // Send Email modal state
     const [emailModalOpen, setEmailModalOpen] = useState(false);
@@ -119,6 +120,8 @@ const RestaurantAnalytics = () => {
     const [wsEmail, setWsEmail] = useState('');
     const [wsPassword, setWsPassword] = useState('');
     const [wsConnecting, setWsConnecting] = useState(false);
+    const [wsError, setWsError] = useState('');
+    const [wsFieldsUnlocked, setWsFieldsUnlocked] = useState(false);
 
     // Load restaurant directory once
     useEffect(() => {
@@ -165,6 +168,8 @@ const RestaurantAnalytics = () => {
             category: effectiveCat,
             sub_category: catDef.subcategories[0],
         }));
+        setWsError('');
+        setWsFieldsUnlocked(false);
         setExpenseModalCat(catKey);
     };
 
@@ -209,18 +214,24 @@ const RestaurantAnalytics = () => {
 
     const handleConnectWatanStaff = async (e) => {
         e.preventDefault();
+        setWsError('');
         if (!wsEmail.trim() || !wsPassword) {
-            toast.error('Enter your WatanStaff email and password');
+            const msg = 'Enter your WatanStaff Admin email and password';
+            setWsError(msg);
+            toast.error(msg);
             return;
         }
         setWsConnecting(true);
         try {
             await connectWatanStaff(wsEmail, wsPassword);
             setWsPassword('');
+            setWsError('');
             toast.success('WatanStaff payroll connected');
             loadAnalytics();
         } catch (err) {
-            toast.error(err.message || 'WatanStaff login failed');
+            const msg = err.message || 'WatanStaff login failed';
+            setWsError(msg);
+            toast.error(msg);
         } finally {
             setWsConnecting(false);
         }
@@ -228,6 +239,8 @@ const RestaurantAnalytics = () => {
 
     const handleDisconnectWatanStaff = async () => {
         await disconnectWatanStaff();
+        setWsError('');
+        setWsFieldsUnlocked(false);
         toast.success('Disconnected WatanStaff');
         loadAnalytics();
     };
@@ -551,15 +564,29 @@ const RestaurantAnalytics = () => {
                                     <div className="ra-card-foot"><span>Live EPOS deductions</span></div>
                                 </div>
 
-                                <div className={`ra-card ${ov.wastageValue > 0 ? 'tone-danger' : ''}`}>
+                                <div
+                                    className={`ra-card clickable ${ov.wastageValue > 0 ? 'tone-danger' : ''}`}
+                                    onClick={() => setWasteModalOpen(true)}
+                                    title="Click to inspect waste events"
+                                >
                                     <div className="ra-card-top">
                                         <span className="ra-card-label">Wastage Value</span>
                                         <div className="ra-card-icon red"><MdWarning /></div>
                                     </div>
                                     <div className="ra-card-value">{fmtGbp(ov.wastageValue)}</div>
-                                    <div className="ra-card-sub">{ov.wastagePctOfSales.toFixed(1)}% of sales</div>
+                                    <div className="ra-card-sub">
+                                        {ov.wasteEventsCount > 0
+                                            ? `${ov.wasteEventsCount} event${ov.wasteEventsCount === 1 ? '' : 's'} · ${ov.wastagePctOfSales.toFixed(1)}% of sales`
+                                            : `0 waste events logged in period · click for details`}
+                                    </div>
                                     <div className="ra-card-foot">
-                                        <DeltaText value={ov.wastageDeltaAmount} prefix="£" suffix=" vs prev period" invertColor />
+                                        {ov.wasteEventsCount === 0 && ov.lastWasteEvent ? (
+                                            <span style={{ color: 'var(--color-text-muted)' }}>
+                                                Last logged: {ov.lastWasteEvent.dateText} ({ov.lastWasteEvent.locationName})
+                                            </span>
+                                        ) : (
+                                            <DeltaText value={ov.wastageDeltaAmount} prefix="£" suffix=" vs prev period" invertColor />
+                                        )}
                                     </div>
                                 </div>
                             </div>
@@ -821,11 +848,27 @@ const RestaurantAnalytics = () => {
                                     <div className="ra-card-foot"><DeltaText value={fin.otherDeltaPct} invertColor /></div>
                                 </div>
 
-                                <div className="ra-card">
+                                <div
+                                    className="ra-card clickable"
+                                    onClick={() => setWasteModalOpen(true)}
+                                    title="Click to inspect recorded waste logs"
+                                >
                                     <div className="ra-card-label">Food Wastage Cost</div>
                                     <div className="ra-card-value red">{fmtGbp(fin.foodWastageCost)}</div>
-                                    <div className="ra-card-sub">{fin.wastagePctOfSales.toFixed(2)}% of sales · shown separately</div>
-                                    <div className="ra-card-foot"><DeltaText value={fin.wastagePctDelta} suffix="pp vs prev period" invertColor /></div>
+                                    <div className="ra-card-sub">
+                                        {fin.wasteEventsCount > 0
+                                            ? `${fin.wasteEventsCount} event${fin.wasteEventsCount === 1 ? '' : 's'} · ${fin.wastagePctOfSales.toFixed(2)}% of sales`
+                                            : `0 events logged in period · click for details`}
+                                    </div>
+                                    <div className="ra-card-foot">
+                                        {fin.wasteEventsCount === 0 && fin.lastWasteEvent ? (
+                                            <span style={{ color: 'var(--color-text-muted)' }}>
+                                                Last logged: {fin.lastWasteEvent.dateText}
+                                            </span>
+                                        ) : (
+                                            <DeltaText value={fin.wastagePctDelta} suffix="pp vs prev period" invertColor />
+                                        )}
+                                    </div>
                                 </div>
 
                                 <div className="ra-card">
@@ -1020,33 +1063,64 @@ const RestaurantAnalytics = () => {
                                     </div>
 
                                     {(!fin?.watanstaff?.connected || fin?.watanstaff?.needsAuth) ? (
-                                        <form onSubmit={handleConnectWatanStaff} className="ra-inline-3">
-                                            <div className="form-group" style={{ margin: 0 }}>
-                                                <label className="form-label">WatanStaff Admin Email</label>
-                                                <input
-                                                    type="email"
-                                                    className="form-input"
-                                                    placeholder="rahulbadugu22@gmail.com"
-                                                    value={wsEmail}
-                                                    onChange={e => setWsEmail(e.target.value)}
-                                                    required
-                                                />
+                                        <div>
+                                            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 8 }}>
+                                                Sign in with your <strong>WatanStaff (watanstaff.com)</strong> Admin account (e.g. <code>rahulbadugu22@gmail.com</code>) &mdash; not your Central Kitchen login.
                                             </div>
-                                            <div className="form-group" style={{ margin: 0 }}>
-                                                <label className="form-label">WatanStaff Password</label>
-                                                <input
-                                                    type="password"
-                                                    className="form-input"
-                                                    placeholder="••••••••"
-                                                    value={wsPassword}
-                                                    onChange={e => setWsPassword(e.target.value)}
-                                                    required
-                                                />
-                                            </div>
-                                            <button type="submit" className="btn btn-primary btn-md" disabled={wsConnecting}>
-                                                {wsConnecting ? 'Connecting...' : 'Connect WatanStaff'}
-                                            </button>
-                                        </form>
+                                            {(wsError || fin?.watanstaff?.error) && (
+                                                <div style={{
+                                                    marginBottom: 10,
+                                                    padding: '8px 12px',
+                                                    borderRadius: 8,
+                                                    background: 'rgba(239, 68, 68, 0.12)',
+                                                    border: '1px solid rgba(239, 68, 68, 0.35)',
+                                                    color: '#fca5a5',
+                                                    fontSize: 12,
+                                                    lineHeight: 1.45,
+                                                }}>
+                                                    {wsError || fin?.watanstaff?.error}
+                                                </div>
+                                            )}
+                                            <form onSubmit={handleConnectWatanStaff} className="ra-inline-3" autoComplete="off">
+                                                <div className="form-group" style={{ margin: 0 }}>
+                                                    <label className="form-label" htmlFor="ws_modal_email">WatanStaff Admin Email</label>
+                                                    <input
+                                                        id="ws_modal_email"
+                                                        name="ws_modal_email_field"
+                                                        type="email"
+                                                        autoComplete="off"
+                                                        readOnly={!wsFieldsUnlocked}
+                                                        onFocus={() => setWsFieldsUnlocked(true)}
+                                                        onMouseDown={() => setWsFieldsUnlocked(true)}
+                                                        className="form-input"
+                                                        placeholder="e.g. rahulbadugu22@gmail.com"
+                                                        value={wsEmail}
+                                                        onChange={e => setWsEmail(e.target.value)}
+                                                        required
+                                                    />
+                                                </div>
+                                                <div className="form-group" style={{ margin: 0 }}>
+                                                    <label className="form-label" htmlFor="ws_modal_password">WatanStaff Password</label>
+                                                    <input
+                                                        id="ws_modal_password"
+                                                        name="ws_modal_password_field"
+                                                        type="password"
+                                                        autoComplete="new-password"
+                                                        readOnly={!wsFieldsUnlocked}
+                                                        onFocus={() => setWsFieldsUnlocked(true)}
+                                                        onMouseDown={() => setWsFieldsUnlocked(true)}
+                                                        className="form-input"
+                                                        placeholder="Enter WatanStaff password"
+                                                        value={wsPassword}
+                                                        onChange={e => setWsPassword(e.target.value)}
+                                                        required
+                                                    />
+                                                </div>
+                                                <button type="submit" className="btn btn-primary btn-md" disabled={wsConnecting}>
+                                                    {wsConnecting ? 'Connecting...' : 'Connect WatanStaff'}
+                                                </button>
+                                            </form>
+                                        </div>
                                     ) : (
                                         <>
                                             <div className="ra-modal-kpis">
@@ -1288,6 +1362,71 @@ const RestaurantAnalytics = () => {
                         </div>
                         <div className="modal-footer">
                             <button className="btn btn-secondary btn-md" onClick={() => setBatchModalOpen(false)}>Close</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* ── Recorded Waste Events Modal ── */}
+            {wasteModalOpen && (
+                <div className="modal-overlay" onClick={() => setWasteModalOpen(false)}>
+                    <div className="modal modal-lg" onClick={e => e.stopPropagation()}>
+                        <div className="modal-header">
+                            <h2>Food Wastage Logs ({ov?.wasteEventsCount || 0})</h2>
+                            <button className="modal-close" onClick={() => setWasteModalOpen(false)}><MdClose /></button>
+                        </div>
+                        <div className="modal-body">
+                            <div style={{ fontSize: 13, color: 'var(--color-text-muted)', marginBottom: 14 }}>
+                                Period: <strong>{dateRangeDisplay}</strong> · Scope: <strong>{data?.meta?.restaurantName}</strong> · Total Wastage: <strong style={{ color: '#f87171' }}>{fmtGbp(ov?.wastageValue || 0)}</strong>
+                            </div>
+                            {(ov?.wasteRecords || []).length === 0 ? (
+                                <div style={{
+                                    padding: '24px 20px',
+                                    borderRadius: 10,
+                                    background: 'rgba(255,255,255,0.03)',
+                                    border: '1px solid var(--color-border)',
+                                    textAlign: 'center',
+                                }}>
+                                    <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 6 }}>
+                                        No waste events recorded in Waste Management for {dateRangeDisplay}
+                                    </div>
+                                    <div style={{ fontSize: 13, color: 'var(--color-text-muted)' }}>
+                                        {ov?.lastWasteEvent
+                                            ? `The most recent waste entry for this scope was logged on ${ov.lastWasteEvent.dateText} (${ov.lastWasteEvent.locationName} — ${ov.lastWasteEvent.itemName}, ${fmtGbp(ov.lastWasteEvent.value)}). Log new waste under Waste Management or pick an earlier date range to inspect past waste.`
+                                            : 'No waste entries exist yet for this restaurant in the Waste Tracking collection.'}
+                                    </div>
+                                </div>
+                            ) : (
+                                <div className="data-table-wrapper">
+                                    <table className="data-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Date</th>
+                                                <th>Restaurant</th>
+                                                <th>Item</th>
+                                                <th>Category</th>
+                                                <th>Qty</th>
+                                                <th>Value</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {ov.wasteRecords.map(w => (
+                                                <tr key={w.id}>
+                                                    <td>{new Date(w.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}</td>
+                                                    <td>{w.location_name}</td>
+                                                    <td style={{ fontWeight: 600 }}>{w.item_name}</td>
+                                                    <td style={{ textTransform: 'capitalize' }}>{String(w.category || '').replace(/_/g, ' ')}</td>
+                                                    <td>{Math.round(w.quantity * 100) / 100} {w.item_unit}</td>
+                                                    <td style={{ color: '#f87171', fontWeight: 600 }}>{fmtGbp(w.total_value)}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </div>
+                        <div className="modal-footer">
+                            <button className="btn btn-secondary btn-md" onClick={() => setWasteModalOpen(false)}>Close</button>
                         </div>
                     </div>
                 </div>

@@ -22,6 +22,8 @@ import {
     deleteDoc,
     query,
     where,
+    orderBy,
+    limit,
     Timestamp,
     serverTimestamp,
 } from 'firebase/firestore';
@@ -372,6 +374,7 @@ export const fetchRestaurantAnalyticsData = async ({
         ordersSnap,
         poSnap,
         wasteSnap,
+        latestWasteSnap,
         unmappedSnap,
         batchesSnap,
         expensesSnap,
@@ -389,6 +392,11 @@ export const fetchRestaurantAnalyticsData = async ({
             where('created_at', '>=', Timestamp.fromDate(prevFrom)),
             where('created_at', '<=', Timestamp.fromDate(to))
         )),
+        getDocs(query(
+            collection(db, WASTE_EVENTS),
+            orderBy('created_at', 'desc'),
+            limit(20)
+        )).catch(() => ({ docs: [] })),
         getDocs(collection(db, EPOS_UNMAPPED)),
         getDocs(query(collection(db, BATCHES), where('status', '==', 'available'))),
         getDocs(collection(db, REST_EXPENSES)).catch(() => ({ docs: [] })),
@@ -521,15 +529,23 @@ export const fetchRestaurantAnalyticsData = async ({
     // ── Waste Events (Current vs Previous Period & Daily Buckets) ──
     let currentWaste = 0;
     let prevWaste = 0;
+    let currentWasteCount = 0;
     const dailyWasteMap = {};
     const wasteByRestMap = {};
+    const wasteRecords = [];
+
+    const matchWasteDoc = (w) => {
+        if (!w || w.status === 'deleted') return false;
+        if (w.location_type === 'central_kitchen' && !isAll) return false;
+        if (!isAll && !matches(w.location_id, w.location_name)) return false;
+        // For "All Restaurants", exclude central_kitchen waste unless restaurant-attributed
+        if (isAll && w.location_type !== 'restaurant') return false;
+        return true;
+    };
 
     wasteSnap.docs.forEach(d => {
         const w = d.data();
-        if (w.location_type === 'central_kitchen' && !isAll) return;
-        if (!isAll && !matches(w.location_id, w.location_name)) return;
-        // For "All Restaurants", exclude central_kitchen waste unless restaurant-attributed
-        if (isAll && w.location_type !== 'restaurant') return;
+        if (!matchWasteDoc(w)) return;
 
         const dt = parseDateSafe(w.created_at);
         if (!dt) return;
@@ -537,16 +553,44 @@ export const fetchRestaurantAnalyticsData = async ({
 
         if (dt >= from && dt <= to) {
             currentWaste += val;
+            currentWasteCount++;
             const dk = toLondonDateKey(dt);
             dailyWasteMap[dk] = (dailyWasteMap[dk] || 0) + val;
 
             const canon = resolveCanonicalRestaurant(w.location_id, w.location_name);
             const rKey = canon?.id || (w.location_name || w.location_id || 'Other');
             wasteByRestMap[rKey] = (wasteByRestMap[rKey] || 0) + val;
+            wasteRecords.push({
+                id: d.id,
+                item_name: w.item_name || 'Unknown Item',
+                location_name: canon?.name || w.location_name || 'Unknown',
+                category: w.category || 'other',
+                quantity: Number(w.quantity) || 0,
+                item_unit: w.item_unit || '',
+                total_value: val,
+                created_at: dt,
+            });
         } else if (dt >= prevFrom && dt <= prevTo) {
             prevWaste += val;
         }
     });
+    wasteRecords.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+
+    let lastWasteEvent = null;
+    for (const d of (latestWasteSnap?.docs || [])) {
+        const w = d.data();
+        if (!matchWasteDoc(w)) continue;
+        const dt = parseDateSafe(w.created_at);
+        if (!dt) continue;
+        const canon = resolveCanonicalRestaurant(w.location_id, w.location_name);
+        lastWasteEvent = {
+            dateText: dt.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+            locationName: canon?.name || w.location_name || 'Restaurant',
+            itemName: w.item_name || '',
+            value: Number(w.total_value ?? w.estimated_value ?? 0) || 0,
+        };
+        break;
+    }
 
     // ── Operating Expenses (`restaurant_expenses` + restaurant-scoped `petty_cash_purchases`) ──
     let payrollExp = 0;
@@ -894,6 +938,9 @@ export const fetchRestaurantAnalyticsData = async ({
             inventoryValuation,
             stockConsumption: round2(currentStockConsumption),
             wastageValue: round2(currentWaste),
+            wasteEventsCount: currentWasteCount,
+            lastWasteEvent,
+            wasteRecords,
             wastagePctOfSales: Math.round(wastagePctOfSales * 10) / 10,
             wastageDeltaAmount: round2(currentWaste - prevWaste),
             grossProfit: round2(overviewGrossProfit),
@@ -934,6 +981,8 @@ export const fetchRestaurantAnalyticsData = async ({
             otherOperatingExpenses: round2(otherExp),
             otherDeltaPct: pctDelta(otherExp, prevExpByCat.other),
             foodWastageCost: round2(currentWaste),
+            wasteEventsCount: currentWasteCount,
+            lastWasteEvent,
             wastagePctOfSales: Math.round(wastagePctOfSales * 100) / 100,
             wastagePctDelta: currentSales > 0 && prevSales > 0
                 ? Math.round((wastagePctOfSales - (prevWaste / prevSales) * 100) * 10) / 10

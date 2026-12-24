@@ -72,8 +72,36 @@ export const waitForWatanStaffAuthReady = () => {
 };
 
 export const connectWatanStaff = async (email, password) => {
-    const cred = await signInWithEmailAndPassword(watanstaffAuth, (email || '').trim(), password);
-    return cred.user;
+    const cleanEmail = (email || '').trim();
+    if (!cleanEmail || !password) {
+        throw new Error('Please enter your WatanStaff Admin email and password.');
+    }
+    try {
+        const cred = await signInWithEmailAndPassword(watanstaffAuth, cleanEmail, password);
+        return cred.user;
+    } catch (err) {
+        const code = err?.code || '';
+        if (code === 'auth/user-not-found' || code === 'auth/invalid-credential') {
+            if (cleanEmail.toLowerCase().endsWith('@watan.com')) {
+                throw new Error(
+                    `${cleanEmail} is a Central Kitchen account, not a WatanStaff account. Sign in with your WatanStaff (watanstaff.com) Admin email (e.g. rahulbadugu22@gmail.com).`
+                );
+            }
+            throw new Error(
+                'WatanStaff account not found or password is incorrect. Use your WatanStaff (watanstaff.com) Admin email and password.'
+            );
+        }
+        if (code === 'auth/wrong-password') {
+            throw new Error('Incorrect password for this WatanStaff Admin account.');
+        }
+        if (code === 'auth/invalid-email') {
+            throw new Error('Please enter a valid WatanStaff Admin email address.');
+        }
+        if (code === 'auth/too-many-requests') {
+            throw new Error('Too many failed attempts. Please wait a minute and try again.');
+        }
+        throw err;
+    }
 };
 
 export const disconnectWatanStaff = async () => {
