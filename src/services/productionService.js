@@ -25,6 +25,7 @@ import {
     addBatch,
 } from './inventoryService';
 import { logAuditEvent, getCurrentActor } from './auditService';
+import { propagateMasterItemUpdates } from './priceSyncService';
 
 const PRODUCTIONS = 'productions';
 const PROD_INVOICES = 'production_invoices';
@@ -577,6 +578,10 @@ export const completeProduction = async (productionId, { actual_output, complete
         chef_name: production.chef_name || completed_by || '',
     }));
 
+    const producedCostPerUnit = (actualOutput > 0 && totalIngredientCost > 0)
+        ? Number((totalIngredientCost / actualOutput).toFixed(2))
+        : 0;
+
     const newBatch = await addBatch({
         item_id: production.item_id,
         item_name: production.item_name,
@@ -585,7 +590,7 @@ export const completeProduction = async (productionId, { actual_output, complete
         batch_number: null, // auto-generated
         manufactured_date: now,
         expiry_date: expiryDate,
-        cost_price: totalIngredientCost > 0 ? Number((totalIngredientCost / actualOutput).toFixed(2)) : 0,
+        cost_price: producedCostPerUnit,
         selling_price: totalSellingPrice > 0 ? Number((totalSellingPrice / actualOutput).toFixed(2)) : 0,
         vendor: 'Central Kitchen',
         notes: `Produced from ${production.production_number}`,
@@ -602,6 +607,19 @@ export const completeProduction = async (productionId, { actual_output, complete
             consumed_batches: i.consumed_batches,
         })),
     });
+
+    // Update CK master item's latest cost_price and cascade to restaurants & menu recipes
+    if (production.item_id && producedCostPerUnit > 0) {
+        await updateDoc(doc(db, ITEMS_COLLECTION, production.item_id), {
+            cost_price: producedCostPerUnit,
+            updated_at: serverTimestamp(),
+        });
+        try {
+            await propagateMasterItemUpdates([production.item_id]);
+        } catch (syncErr) {
+            console.warn('Production price propagation warning:', syncErr);
+        }
+    }
 
     // ── Generate invoice ──
     const invoiceNumber = generateInvoiceNumber();

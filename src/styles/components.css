@@ -1179,3 +1179,106 @@ select option {
 .btn-refresh:active {
     transform: rotate(90deg);
 }
+
+/* ─── Per-User Masked Recipes & Ingredients ─── */
+.masked-recipe-blur {
+    filter: blur(5px);
+    -webkit-filter: blur(5px);
+    user-select: none;
+    -webkit-user-select: none;
+    pointer-events: none;
+    opacity: 0.6;
+}
+
+.masked-recipe-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.masked-recipe-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    color: #fbbf24;
+    white-space: nowrap;
+}
+
+.masked-recipe-block {
+    position: relative;
+    border: 1px dashed rgba(245, 158, 11, 0.35);
+    border-radius: var(--radius-md);
+    background: var(--color-bg-elevated, rgba(255, 255, 255, 0.02));
+    padding: var(--space-4);
+    overflow: hidden;
+    min-height: 110px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.masked-recipe-skeleton {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    filter: blur(6px);
+    -webkit-filter: blur(6px);
+    opacity: 0.35;
+    pointer-events: none;
+}
+
+.masked-recipe-skeleton-row {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--font-mono, monospace);
+    font-size: 13px;
+    letter-spacing: 2px;
+    color: var(--color-text-secondary);
+}
+
+.masked-recipe-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-3);
+    background: rgba(10, 12, 18, 0.55);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+}
+
+.masked-recipe-overlay-badge {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 16px;
+    border-radius: var(--radius-md);
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    color: #fbbf24;
+    max-width: 460px;
+}
+
+.masked-recipe-overlay-title {
+    font-size: var(--text-sm);
+    font-weight: 700;
+    color: #fde68a;
+}
+
+.masked-recipe-overlay-sub {
+    font-size: var(--text-xs);
+    color: var(--color-text-secondary);
+    margin-top: 2px;
+}

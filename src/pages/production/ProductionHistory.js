@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../../contexts/AuthContext';
+import { MaskedRecipePanel } from '../../components/common/RecipeMask';
 import {
     getProductions,
     getStatusInfo,
@@ -22,6 +24,7 @@ import './Production.css';
 
 const ProductionHistory = () => {
     const navigate = useNavigate();
+    const { maskRecipes } = useAuth();
     const [productions, setProductions] = useState([]);
     const [loading, setLoading] = useState(true);
     const [cookedItems, setCookedItems] = useState([]);
@@ -142,7 +145,9 @@ const ProductionHistory = () => {
 
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, 'Production History');
-        XLSX.utils.book_append_sheet(wb, wsIngredients, 'Ingredients');
+        if (!maskRecipes) {
+            XLSX.utils.book_append_sheet(wb, wsIngredients, 'Ingredients');
+        }
         XLSX.writeFile(wb, `Watan_Production_History_${new Date().toISOString().split('T')[0]}.xlsx`);
         toast.success('Exported to Excel');
     };
@@ -377,45 +382,53 @@ const ProductionHistory = () => {
                             </div>
 
                             {/* Ingredients */}
-                            <div className="data-table-wrapper" style={{ maxHeight: 350, overflow: 'auto' }}>
-                                <table className="data-table">
-                                    <thead>
-                                        <tr>
-                                            <th>Ingredient</th>
-                                            <th>Type</th>
-                                            <th>Required</th>
-                                            <th>Consumed</th>
-                                            <th>Cost (£)</th>
-                                            <th>Source Batches</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {(detailModal.ingredients || []).map((ing, i) => (
-                                            <tr key={i}>
-                                                <td style={{ fontWeight: 600 }}>{getTypeIcon(ing.item_type)} {ing.item_name}</td>
-                                                <td><span className="badge badge-info" style={{ fontSize: 'var(--text-xs)' }}>{ing.item_type}</span></td>
-                                                <td>
-                                                    {ing.required_sub_quantity || ing.required_quantity} {ing.unit}
-                                                    {ing.unit !== ing.master_unit && ing.master_unit && (
-                                                        <span style={{ fontSize: '11px', color: 'var(--color-text-muted)', display: 'block' }}>
-                                                            (= {ing.required_quantity} {ing.master_unit})
-                                                        </span>
-                                                    )}
-                                                </td>
-                                                <td style={{ fontWeight: 600, color: ing.consumed_quantity >= ing.required_quantity ? '#22c55e' : '#f59e0b' }}>
-                                                    {ing.consumed_quantity || 0} {ing.master_unit || ing.unit}
-                                                </td>
-                                                <td style={{ fontWeight: 600 }}>
-                                                    {ing.cost != null ? `£${ing.cost.toFixed(2)}` : '—'}
-                                                </td>
-                                                <td style={{ fontSize: 'var(--text-xs)', fontFamily: 'var(--font-mono, monospace)' }}>
-                                                    {(ing.consumed_batches || []).map(b => b.batch_number).join(', ') || '—'}
-                                                </td>
+                            {maskRecipes ? (
+                                <MaskedRecipePanel
+                                    title="Recipe & Ingredients Masked"
+                                    subtitle="Ingredient list, quantities consumed, and source batch breakdown are hidden for your account."
+                                    rows={4}
+                                />
+                            ) : (
+                                <div className="data-table-wrapper" style={{ maxHeight: 350, overflow: 'auto' }}>
+                                    <table className="data-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Ingredient</th>
+                                                <th>Type</th>
+                                                <th>Required</th>
+                                                <th>Consumed</th>
+                                                <th>Cost (£)</th>
+                                                <th>Source Batches</th>
                                             </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
+                                        </thead>
+                                        <tbody>
+                                            {(detailModal.ingredients || []).map((ing, i) => (
+                                                <tr key={i}>
+                                                    <td style={{ fontWeight: 600 }}>{getTypeIcon(ing.item_type)} {ing.item_name}</td>
+                                                    <td><span className="badge badge-info" style={{ fontSize: 'var(--text-xs)' }}>{ing.item_type}</span></td>
+                                                    <td>
+                                                        {ing.required_sub_quantity || ing.required_quantity} {ing.unit}
+                                                        {ing.unit !== ing.master_unit && ing.master_unit && (
+                                                            <span style={{ fontSize: '11px', color: 'var(--color-text-muted)', display: 'block' }}>
+                                                                (= {ing.required_quantity} {ing.master_unit})
+                                                            </span>
+                                                        )}
+                                                    </td>
+                                                    <td style={{ fontWeight: 600, color: ing.consumed_quantity >= ing.required_quantity ? '#22c55e' : '#f59e0b' }}>
+                                                        {ing.consumed_quantity || 0} {ing.master_unit || ing.unit}
+                                                    </td>
+                                                    <td style={{ fontWeight: 600 }}>
+                                                        {ing.cost != null ? `£${ing.cost.toFixed(2)}` : '—'}
+                                                    </td>
+                                                    <td style={{ fontSize: 'var(--text-xs)', fontFamily: 'var(--font-mono, monospace)' }}>
+                                                        {(ing.consumed_batches || []).map(b => b.batch_number).join(', ') || '—'}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
 
                             {/* Cost Summary */}
                             {detailModal.total_ingredient_cost != null && (

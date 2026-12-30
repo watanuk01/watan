@@ -11,6 +11,7 @@ import {
     deleteUserDoc,
     resetUserPassword,
     sendResetEmailToUser,
+    setUserMaskRecipes,
     ROLE_OPTIONS,
     getRoleLabel,
 } from '../../services/userService';
@@ -140,7 +141,9 @@ const UserAccessControl = () => {
     const [accessUser, setAccessUser] = useState(null);
     const [useCustomAccess, setUseCustomAccess] = useState(false);
     const [draftUserPerms, setDraftUserPerms] = useState({});
+    const [draftMaskRecipes, setDraftMaskRecipes] = useState(false);
     const [savingUserAccess, setSavingUserAccess] = useState(false);
+    const [togglingMaskId, setTogglingMaskId] = useState(null);
 
     const loadAllData = useCallback(async () => {
         setLoading(true);
@@ -373,8 +376,32 @@ const UserAccessControl = () => {
     const openUserAccessModal = (user) => {
         setAccessUser(user);
         setUseCustomAccess(Boolean(user.use_custom_access));
+        setDraftMaskRecipes(Boolean(user.mask_recipes));
         const effective = resolveEffectivePermissions(user, roleMatrix);
         setDraftUserPerms(effective);
+    };
+
+    const handleQuickToggleMaskRecipes = async (user) => {
+        if (!user || user.role === 'super_admin') return;
+        const nextVal = !user.mask_recipes;
+        setTogglingMaskId(user.id);
+        try {
+            await setUserMaskRecipes(user.id, nextVal);
+            toast.success(
+                nextVal
+                    ? `Recipes & ingredients masked for ${user.name}`
+                    : `Recipes & ingredients visible for ${user.name}`
+            );
+            await loadAllData();
+            if (viewingUser?.id === user.id) {
+                setViewingUser(prev => prev ? { ...prev, mask_recipes: nextVal } : null);
+            }
+        } catch (err) {
+            console.error('Mask toggle error:', err);
+            toast.error('Failed to update recipe masking');
+        } finally {
+            setTogglingMaskId(null);
+        }
     };
 
     const handleToggleUserModule = (mod) => {
@@ -417,6 +444,9 @@ const UserAccessControl = () => {
                 use_custom_access: useCustomAccess,
                 custom_permissions: draftUserPerms,
             });
+            if (accessUser.role !== 'super_admin' && Boolean(accessUser.mask_recipes) !== Boolean(draftMaskRecipes)) {
+                await setUserMaskRecipes(accessUser.id, draftMaskRecipes);
+            }
             toast.success(`Module access updated for ${accessUser.name}`);
             setAccessUser(null);
             await loadAllData();
@@ -594,6 +624,7 @@ const UserAccessControl = () => {
                                         <th className="col-login">Last Login</th>
                                         <th className="col-status">Status</th>
                                         <th className="col-mods">Modules</th>
+                                        <th>Mask Recipes</th>
                                         <th className="col-actions">Actions</th>
                                     </tr>
                                 </thead>
@@ -608,12 +639,13 @@ const UserAccessControl = () => {
                                                 <td><div className="skeleton skeleton-text" style={{ width: 110 }} /></td>
                                                 <td><div className="skeleton skeleton-text" style={{ width: 70 }} /></td>
                                                 <td><div className="skeleton skeleton-text" style={{ width: 90 }} /></td>
+                                                <td><div className="skeleton skeleton-text" style={{ width: 80 }} /></td>
                                                 <td></td>
                                             </tr>
                                         ))
                                     ) : filteredUsers.length === 0 ? (
                                         <tr>
-                                            <td colSpan="8">
+                                            <td colSpan="9">
                                                 <div className="empty-state" style={{ padding: 'var(--space-8)' }}>
                                                     <div className="empty-state-icon">🔐</div>
                                                     <div className="empty-state-title">No matching users</div>
@@ -680,6 +712,38 @@ const UserAccessControl = () => {
                                                         >
                                                             {user.use_custom_access ? `Custom (${modCount})` : `Role (${modCount})`}
                                                         </span>
+                                                    </td>
+                                                    <td>
+                                                        {user.role === 'super_admin' ? (
+                                                            <span className="badge badge-neutral" style={{ fontSize: 11 }}>Always Visible</span>
+                                                        ) : (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleQuickToggleMaskRecipes(user)}
+                                                                disabled={togglingMaskId === user.id}
+                                                                title={user.mask_recipes ? 'Click to unmask recipes & ingredients' : 'Click to mask/blur recipes & ingredients'}
+                                                                style={{
+                                                                    display: 'inline-flex',
+                                                                    alignItems: 'center',
+                                                                    gap: 6,
+                                                                    padding: '4px 10px',
+                                                                    borderRadius: 999,
+                                                                    fontSize: 11,
+                                                                    fontWeight: 700,
+                                                                    cursor: togglingMaskId === user.id ? 'wait' : 'pointer',
+                                                                    border: user.mask_recipes
+                                                                        ? '1px solid rgba(245, 158, 11, 0.5)'
+                                                                        : '1px solid var(--color-border)',
+                                                                    background: user.mask_recipes
+                                                                        ? 'rgba(245, 158, 11, 0.16)'
+                                                                        : 'var(--color-bg-elevated)',
+                                                                    color: user.mask_recipes ? '#fbbf24' : 'var(--color-text-muted)',
+                                                                }}
+                                                            >
+                                                                <MdLock size={12} />
+                                                                {togglingMaskId === user.id ? 'Updating...' : (user.mask_recipes ? 'MASKED (ON)' : 'Visible (OFF)')}
+                                                            </button>
+                                                        )}
                                                     </td>
                                                     <td>
                                                         <div className="uac-row-actions">
@@ -973,6 +1037,22 @@ const UserAccessControl = () => {
                                         <label>Created / Updated</label>
                                         <span>{formatDateTime(viewingUser.created_at)} / {formatDateTime(viewingUser.updated_at)}</span>
                                     </div>
+                                    <div className="uac-detail-field">
+                                        <label>Recipes &amp; Ingredients Visibility</label>
+                                        {viewingUser.role === 'super_admin' ? (
+                                            <span className="badge badge-neutral">Always Visible (Super Admin)</span>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                className={`btn btn-sm ${viewingUser.mask_recipes ? 'btn-warning' : 'btn-secondary'}`}
+                                                style={{ marginTop: 4 }}
+                                                onClick={() => handleQuickToggleMaskRecipes(viewingUser)}
+                                                disabled={togglingMaskId === viewingUser.id}
+                                            >
+                                                <MdLock size={13} /> {viewingUser.mask_recipes ? 'Masked (ON) — Click to Unmask' : 'Visible (OFF) — Click to Mask'}
+                                            </button>
+                                        )}
+                                    </div>
                                 </div>
                             </div>
 
@@ -1136,6 +1216,32 @@ const UserAccessControl = () => {
                                     </button>
                                 </div>
                             </div>
+
+                            {accessUser.role !== 'super_admin' && (
+                                <div className="uac-module-row" style={{ borderColor: 'rgba(245, 158, 11, 0.35)', background: 'rgba(245, 158, 11, 0.05)' }}>
+                                    <div className="uac-module-info">
+                                        <button
+                                            type="button"
+                                            className={`uac-switch ${draftMaskRecipes ? 'on' : ''}`}
+                                            onClick={() => setDraftMaskRecipes(v => !v)}
+                                            aria-label="Toggle Hide Recipes and Ingredients"
+                                        >
+                                            <span className="uac-switch-knob" />
+                                        </button>
+                                        <div>
+                                            <div className="uac-module-title">
+                                                Hide / Mask Recipes &amp; Ingredients
+                                            </div>
+                                            <div className="uac-module-desc">
+                                                When ON, all recipes &amp; ingredients across Inventory, Item Master, Production, Invoices &amp; Menus are blurred &amp; masked for this user.
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <span className={`badge ${draftMaskRecipes ? 'badge-warning' : 'badge-neutral'}`}>
+                                        {draftMaskRecipes ? 'MASKED (ON)' : 'Visible (OFF)'}
+                                    </span>
+                                </div>
+                            )}
 
                             {accessUser.role === 'super_admin' && (
                                 <div className="uac-notice-banner">

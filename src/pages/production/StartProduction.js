@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
+import { MaskedInlineRecipe, MaskedRecipePanel } from '../../components/common/RecipeMask';
 import {
     getCookedMeatItems,
     scaleRecipe,
@@ -44,7 +45,7 @@ const clearDraft = () => {
 
 const StartProduction = () => {
     const navigate = useNavigate();
-    const { user } = useAuth();
+    const { user, maskRecipes } = useAuth();
     const [step, setStep] = useState(1); // 1=select item, 2=select qty, 3=review & confirm
     const [cookedItems, setCookedItems] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -228,10 +229,10 @@ const StartProduction = () => {
         const info = [
             ['Item', selectedItem.name],
             ['Production Quantity', `${selectedQty} ${selectedItem.unit || 'kg'}`],
-            ['Base Batch Size', `${selectedItem.recipe.base_batch_size} ${selectedItem.recipe.base_batch_unit || 'kg'}`],
-            ['Scale Factor', `${scaleFactor}× base recipe`],
+            ['Base Batch Size', maskRecipes ? 'Masked' : `${selectedItem.recipe.base_batch_size} ${selectedItem.recipe.base_batch_unit || 'kg'}`],
+            ['Scale Factor', maskRecipes ? 'Masked' : `${scaleFactor}× base recipe`],
             ['Chef', user?.name || user?.email || 'Unknown'],
-            ['Total Ingredients', `${ingredientCheck.length} items`],
+            ['Total Ingredients', maskRecipes ? 'Masked' : `${ingredientCheck.length} items`],
         ];
         if (notes) info.push(['Notes', notes]);
 
@@ -252,7 +253,9 @@ const StartProduction = () => {
         doc.text('Ingredients to be Deducted', 15, y);
         y += 4;
 
-        const rows = ingredientCheck.map((ing, idx) => [
+        const rows = maskRecipes
+            ? [['—', 'Recipes & Ingredients Masked for this account', '—', '—', '—', allSufficient ? 'OK' : 'Check']]
+            : ingredientCheck.map((ing, idx) => [
             idx + 1,
             ing.item_name,
             ing.item_type === 'raw_meat' ? 'Raw Meat' : 'Grocery',
@@ -433,13 +436,16 @@ const StartProduction = () => {
                                         <div className="item-icon">🍛</div>
                                         <div className="item-name">{item.name}</div>
                                         <div className="item-meta">
-                                            {item.category_name} · {item.unit} · Recipe: {item.recipe?.base_batch_size}{item.recipe?.base_batch_unit || 'kg'} base
+                                            {item.category_name} · {item.unit}
+                                            {!maskRecipes && ` · Recipe: ${item.recipe?.base_batch_size}${item.recipe?.base_batch_unit || 'kg'} base`}
                                         </div>
                                         <div className="item-stock">
                                             Current Stock: {item.current_stock || 0} {item.unit}
                                         </div>
-                                        <div className="item-meta" style={{ marginTop: 'var(--space-1)' }}>
-                                            {item.recipe?.ingredients?.length || 0} ingredients · {item.allowed_production_quantities?.length || 0} qty options
+                                        <div className="item-meta" style={{ marginTop: 'var(--space-1)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                            {maskRecipes
+                                                ? <MaskedInlineRecipe label="Recipe Masked" compact />
+                                                : `${item.recipe?.ingredients?.length || 0} ingredients`} · {item.allowed_production_quantities?.length || 0} qty options
                                         </div>
                                         {selectedItem?.id === item.id && (
                                             <span className="check-badge">✓</span>
@@ -501,11 +507,29 @@ const StartProduction = () => {
                         <div className="recipe-preview">
                             <div className="recipe-preview-header">
                                 <h3>📋 Recipe — Scaled to {selectedQty}{selectedItem.unit || 'kg'}</h3>
-                                <span className="scale-badge">
-                                    {selectedQty / selectedItem.recipe.base_batch_size}× base recipe
-                                </span>
+                                {!maskRecipes && (
+                                    <span className="scale-badge">
+                                        {selectedQty / selectedItem.recipe.base_batch_size}× base recipe
+                                    </span>
+                                )}
                             </div>
 
+                            {maskRecipes ? (
+                                checkingStock ? (
+                                    <div style={{ padding: 'var(--space-4)', textAlign: 'center', color: 'var(--color-text-muted)' }}>
+                                        Checking ingredient availability...
+                                    </div>
+                                ) : (
+                                    <MaskedRecipePanel
+                                        title="Recipes & Ingredients Masked"
+                                        subtitle={allSufficient && !ingredientCheck.some(i => i.missing)
+                                            ? '✓ Ingredient stock verified & ready for production — formula is blurred/hidden.'
+                                            : 'Ingredient breakdown is masked. Contact admin if production cannot proceed.'}
+                                        rows={Math.max(3, Math.min(6, ingredientCheck.length || 3))}
+                                    />
+                                )
+                            ) : (
+                            <>
                             <div className="recipe-ingredient-header">
                                 <span></span>
                                 <span>Ingredient</span>
@@ -568,6 +592,8 @@ const StartProduction = () => {
                                         </span>
                                     </div>
                                 ))
+                            )}
+                            </>
                             )}
 
                             {!checkingStock && ingredientCheck.length > 0 && (
@@ -658,11 +684,15 @@ const StartProduction = () => {
                             </div>
                             <div>
                                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Scale Factor</div>
-                                <div style={{ fontWeight: 600 }}>{(selectedQty / selectedItem.recipe.base_batch_size).toFixed(1)}× base recipe</div>
+                                <div style={{ fontWeight: 600 }}>
+                                    {maskRecipes ? <MaskedInlineRecipe label="Masked" compact /> : `${(selectedQty / selectedItem.recipe.base_batch_size).toFixed(1)}× base recipe`}
+                                </div>
                             </div>
                             <div>
                                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Ingredients</div>
-                                <div style={{ fontWeight: 600 }}>{ingredientCheck.length} items</div>
+                                <div style={{ fontWeight: 600 }}>
+                                    {maskRecipes ? <MaskedInlineRecipe label="Masked" compact /> : `${ingredientCheck.length} items`}
+                                </div>
                             </div>
                             <div>
                                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', textTransform: 'uppercase' }}>Chef</div>
@@ -681,25 +711,33 @@ const StartProduction = () => {
                             <h4 style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)', marginBottom: 'var(--space-2)' }}>
                                 Ingredients to be deducted on start:
                             </h4>
-                            {ingredientCheck.map(ing => (
-                                <div key={ing.item_id} style={{
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    padding: 'var(--space-1) 0',
-                                    fontSize: 'var(--text-sm)',
-                                    borderBottom: '1px solid var(--color-divider)',
-                                }}>
-                                    <span>{getTypeIcon(ing.item_type)} {ing.item_name}</span>
-                                    <span style={{ fontWeight: 600, textAlign: 'right' }}>
-                                        {ing.scaled_sub_quantity} {ing.unit}
-                                        {ing.unit !== ing.master_unit && ing.master_unit && (
-                                            <span style={{ fontSize: '12px', color: 'var(--color-text-muted)', marginLeft: 'var(--space-2)' }}>
-                                                (= {ing.scaled_quantity} {ing.master_unit})
-                                            </span>
-                                        )}
-                                    </span>
-                                </div>
-                            ))}
+                            {maskRecipes ? (
+                                <MaskedRecipePanel
+                                    title="Ingredients & Formula Masked"
+                                    subtitle="Stock will be deducted automatically on start without revealing ingredients or recipe quantities."
+                                    rows={3}
+                                />
+                            ) : (
+                                ingredientCheck.map(ing => (
+                                    <div key={ing.item_id} style={{
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        padding: 'var(--space-1) 0',
+                                        fontSize: 'var(--text-sm)',
+                                        borderBottom: '1px solid var(--color-divider)',
+                                    }}>
+                                        <span>{getTypeIcon(ing.item_type)} {ing.item_name}</span>
+                                        <span style={{ fontWeight: 600, textAlign: 'right' }}>
+                                            {ing.scaled_sub_quantity} {ing.unit}
+                                            {ing.unit !== ing.master_unit && ing.master_unit && (
+                                                <span style={{ fontSize: '12px', color: 'var(--color-text-muted)', marginLeft: 'var(--space-2)' }}>
+                                                    (= {ing.scaled_quantity} {ing.master_unit})
+                                                </span>
+                                            )}
+                                        </span>
+                                    </div>
+                                ))
+                            )}
                         </div>
 
                         {/* Notes */}

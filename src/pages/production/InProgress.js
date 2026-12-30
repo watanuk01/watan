@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
+import { MaskedInlineRecipe, MaskedRecipePanel } from '../../components/common/RecipeMask';
 import {
     getProductions,
     completeProduction,
@@ -21,7 +22,7 @@ import './Production.css';
 
 const InProgress = () => {
     const navigate = useNavigate();
-    const { user } = useAuth();
+    const { user, maskRecipes } = useAuth();
     const [productions, setProductions] = useState([]);
     const [loading, setLoading] = useState(true);
     const [completeModal, setCompleteModal] = useState(null);
@@ -174,9 +175,17 @@ const InProgress = () => {
                                     fontSize: 'var(--text-xs)',
                                     color: 'var(--color-text-muted)',
                                     marginTop: 'var(--space-2)',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                    flexWrap: 'wrap',
                                 }}>
-                                    <strong>Ingredients ({prod.ingredients?.length || 0}):</strong>{' '}
-                                    {(prod.ingredients || []).map(i => i.item_name).join(', ')}
+                                    <strong>Ingredients{maskRecipes ? ':' : ` (${prod.ingredients?.length || 0}):`}</strong>{' '}
+                                    {maskRecipes ? (
+                                        <MaskedInlineRecipe label="Masked" compact />
+                                    ) : (
+                                        (prod.ingredients || []).map(i => i.item_name).join(', ')
+                                    )}
                                 </div>
 
                                 {prod.notes && (
@@ -263,25 +272,33 @@ const InProgress = () => {
                                     <h4 style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-secondary)', marginBottom: 'var(--space-2)' }}>
                                         Ingredients (already deducted at start):
                                     </h4>
-                                    {(completeModal.ingredients || []).map((ing, i) => (
-                                        <div key={i} style={{
-                                            display: 'flex',
-                                            justifyContent: 'space-between',
-                                            padding: 'var(--space-1) 0',
-                                            fontSize: 'var(--text-sm)',
-                                            borderBottom: '1px solid var(--color-divider)',
-                                        }}>
-                                            <span>{getTypeIcon(ing.item_type)} {ing.item_name}</span>
-                                            <span style={{ fontWeight: 600, textAlign: 'right' }}>
-                                                {ing.required_sub_quantity || ing.required_quantity} {ing.unit}
-                                                {ing.unit !== ing.master_unit && ing.master_unit && (
-                                                    <span style={{ fontSize: '12px', color: 'var(--color-text-muted)', marginLeft: 'var(--space-2)' }}>
-                                                        (= {ing.required_quantity} {ing.master_unit})
-                                                    </span>
-                                                )}
-                                            </span>
-                                        </div>
-                                    ))}
+                                    {maskRecipes ? (
+                                        <MaskedRecipePanel
+                                            title="Ingredients Masked"
+                                            subtitle="Deducted ingredient formula is hidden for your account."
+                                            rows={3}
+                                        />
+                                    ) : (
+                                        (completeModal.ingredients || []).map((ing, i) => (
+                                            <div key={i} style={{
+                                                display: 'flex',
+                                                justifyContent: 'space-between',
+                                                padding: 'var(--space-1) 0',
+                                                fontSize: 'var(--text-sm)',
+                                                borderBottom: '1px solid var(--color-divider)',
+                                            }}>
+                                                <span>{getTypeIcon(ing.item_type)} {ing.item_name}</span>
+                                                <span style={{ fontWeight: 600, textAlign: 'right' }}>
+                                                    {ing.required_sub_quantity || ing.required_quantity} {ing.unit}
+                                                    {ing.unit !== ing.master_unit && ing.master_unit && (
+                                                        <span style={{ fontSize: '12px', color: 'var(--color-text-muted)', marginLeft: 'var(--space-2)' }}>
+                                                            (= {ing.required_quantity} {ing.master_unit})
+                                                        </span>
+                                                    )}
+                                                </span>
+                                            </div>
+                                        ))
+                                    )}
                                 </div>
 
                                 <div style={{

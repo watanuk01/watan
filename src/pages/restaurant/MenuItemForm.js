@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
+import { MaskedRecipePanel } from '../../components/common/RecipeMask';
 import { getRestaurantInventory } from '../../services/restaurantInventoryService';
 import { getItems as getCKItems } from '../../services/inventoryService';
 import {
@@ -31,7 +32,7 @@ import './Menu.css';
  * MenuItemForm — Modal for creating / editing a menu item.
  */
 const MenuItemForm = ({ isOpen, onClose, onSaved, editItem, restaurantId }) => {
-    const { currentUser } = useAuth();
+    const { currentUser, maskRecipes } = useAuth();
 
     const [step, setStep] = useState(1);
 
@@ -550,8 +551,16 @@ const MenuItemForm = ({ isOpen, onClose, onSaved, editItem, restaurantId }) => {
                                     {/* Recipe Ingredients */}
                                     <div style={{ marginBottom: 'var(--space-2)' }}>
                                         <label className="form-label" style={{ fontSize: 'var(--text-xs)' }}>
-                                            Inventory Ingredients ({portion.recipe.length})
+                                            Inventory Ingredients {maskRecipes ? '' : `(${portion.recipe.length})`}
                                         </label>
+                                        {maskRecipes ? (
+                                            <MaskedRecipePanel
+                                                title="Menu Recipe & Ingredients Masked"
+                                                subtitle="Ingredients, quantities, and sub-items are blurred and locked for your account."
+                                                rows={3}
+                                            />
+                                        ) : (
+                                        <>
 
                                         {portion.recipe.length > 0 && (
                                             <div style={{ marginBottom: 'var(--space-2)' }}>
@@ -727,6 +736,8 @@ const MenuItemForm = ({ isOpen, onClose, onSaved, editItem, restaurantId }) => {
                                                 </div>
                                             )}
                                         </div>
+                                        </>
+                                        )}
                                     </div>
                                 </div>
                             ))}

@@ -239,6 +239,10 @@ export const receivePurchaseOrder = async (orderId, receivedItems, receivedBy = 
             expiry_date: received.expiry_date || null,
         };
 
+        const receivedUnitPrice = received.received_price != null
+            ? Number(received.received_price)
+            : Number(lineItem.unit_price || 0);
+
         if (orderData.restaurant_id) {
             // Restaurant PO: stock will be routed to restaurant_inventory below
         } else if (lineItem.item_type === 'raw_meat') {
@@ -250,7 +254,7 @@ export const receivePurchaseOrder = async (orderId, receivedItems, receivedBy = 
                 quantity: receivedQty,
                 unit: lineItem.unit,
                 vendor: received.vendor || orderData.vendor || '',
-                cost_price: received.received_price != null ? Number(received.received_price) : Number(lineItem.unit_price || 0),
+                cost_price: receivedUnitPrice,
                 purchase_order_id: orderId,
                 manufactured_date: new Date(),
                 expiry_date: received.expiry_date
@@ -260,14 +264,23 @@ export const receivePurchaseOrder = async (orderId, receivedItems, receivedBy = 
             });
             updatedItems[idx].batch_id = batch.id;
             createdBatches.push(batch);
-            // addBatch already increments item stock
+            // addBatch already increments item stock; sync latest received unit cost to CK master
+            if (lineItem.item_id && receivedUnitPrice > 0) {
+                await updateDoc(doc(db, 'inventory_items', lineItem.item_id), {
+                    cost_price: receivedUnitPrice,
+                    updated_at: serverTimestamp(),
+                });
+            }
         } else {
             // Grocery: directly increment stock in CK inventory
-            await updateDoc(doc(db, 'inventory_items', lineItem.item_id), {
+            const groceryPatch = {
                 current_stock: increment(receivedQty),
-                cost_price: received.received_price != null ? Number(received.received_price) : Number(lineItem.unit_price || 0),
                 updated_at: serverTimestamp(),
-            });
+            };
+            if (receivedUnitPrice > 0) {
+                groceryPatch.cost_price = receivedUnitPrice;
+            }
+            await updateDoc(doc(db, 'inventory_items', lineItem.item_id), groceryPatch);
         }
     }
 

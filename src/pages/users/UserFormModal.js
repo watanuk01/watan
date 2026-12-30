@@ -13,6 +13,7 @@ const UserFormModal = ({ mode, user, onSubmit, onClose }) => {
         restaurant_id: '',
         restaurant_name: '',
         address: '',
+        mask_recipes: false,
     });
     const [errors, setErrors] = useState({});
     const [loading, setLoading] = useState(false);
@@ -31,6 +32,7 @@ const UserFormModal = ({ mode, user, onSubmit, onClose }) => {
                 restaurant_id: user.restaurant_id || '',
                 restaurant_name: user.restaurant_name || '',
                 address: user.address || '',
+                mask_recipes: Boolean(user.mask_recipes),
             });
         }
         // Focus name field
@@ -94,6 +96,9 @@ const UserFormModal = ({ mode, user, onSubmit, onClose }) => {
 
             // Remove restaurant fields if not a restaurant role
             const isRestaurantRole = submitData.role === 'restaurant_manager' || submitData.role === 'restaurant_manager_non_managed';
+            if (submitData.role === 'super_admin') {
+                submitData.mask_recipes = false;
+            }
             if (!isRestaurantRole) {
                 delete submitData.restaurant_id;
                 delete submitData.restaurant_name;
@@ -274,6 +279,38 @@ const UserFormModal = ({ mode, user, onSubmit, onClose }) => {
                                         disabled={loading}
                                     />
                                     <span className="form-hint">This address will appear on invoices as the billing address</span>
+                                </div>
+                            )}
+
+                            {/* Mask Recipes & Ingredients Toggle */}
+                            {formData.role !== 'super_admin' && (
+                                <div style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 'var(--space-3)',
+                                    padding: 'var(--space-3) var(--space-4)',
+                                    borderRadius: 'var(--radius-md)',
+                                    border: '1px solid rgba(245, 158, 11, 0.25)',
+                                    background: 'rgba(245, 158, 11, 0.06)',
+                                }}>
+                                    <div>
+                                        <div style={{ fontWeight: 600, fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)' }}>
+                                            Hide / Mask Recipes &amp; Ingredients
+                                        </div>
+                                        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', marginTop: 2 }}>
+                                            Blurs &amp; masks all recipes and ingredient details across Inventory, Production, Invoices &amp; Menus for this user.
+                                        </div>
+                                    </div>
+                                    <label className="toggle-switch" title="Mask recipes & ingredients for this user">
+                                        <input
+                                            type="checkbox"
+                                            checked={Boolean(formData.mask_recipes)}
+                                            onChange={(e) => handleChange('mask_recipes', e.target.checked)}
+                                            disabled={loading}
+                                        />
+                                        <span className="toggle-slider" />
+                                    </label>
                                 </div>
                             )}
                         </div>

@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useAuth } from '../../contexts/AuthContext';
+import { MaskedRecipePanel } from '../../components/common/RecipeMask';
 import {
     getProductionInvoices,
     getProductionInvoiceById,
@@ -19,6 +21,7 @@ import toast from 'react-hot-toast';
 import './Production.css';
 
 const ProductionInvoices = () => {
+    const { maskRecipes } = useAuth();
     const [invoices, setInvoices] = useState([]);
     const [loading, setLoading] = useState(true);
     const [cookedItems, setCookedItems] = useState([]);
@@ -410,41 +413,51 @@ const ProductionInvoices = () => {
                                     <h4 style={{ marginBottom: 'var(--space-3)', fontSize: 'var(--text-sm)', fontWeight: 700 }}>
                                         Ingredient Details
                                     </h4>
-                                    <div className="data-table-wrapper" style={{ overflowX: 'auto', marginBottom: 'var(--space-4)' }}>
-                                        <table className="data-table">
-                                            <thead>
-                                                <tr>
-                                                    <th>Ingredient</th>
-                                                    <th>Type</th>
-                                                    <th>Qty Used</th>
-                                                    <th>Unit</th>
-                                                    <th>Cost (£)</th>
-                                                    <th>Source Batches</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                {(viewInvoice.ingredients || []).map((ing, i) => (
-                                                    <tr key={i}>
-                                                        <td style={{ fontWeight: 600 }}>{getTypeIcon(ing.item_type)} {ing.item_name}</td>
-                                                        <td>{ing.item_type === 'raw_meat' ? 'Raw Meat' : 'Grocery'}</td>
-                                                        <td>{ing.required_sub_quantity || ing.required_quantity}</td>
-                                                        <td>
-                                                            {ing.unit}
-                                                            {ing.unit !== ing.master_unit && ing.master_unit && (
-                                                                <span style={{ fontSize: '11px', color: 'var(--color-text-muted)', display: 'block' }}>
-                                                                    (= {ing.required_quantity} {ing.master_unit})
-                                                                </span>
-                                                            )}
-                                                        </td>
-                                                        <td style={{ fontWeight: 600 }}>£{ing.cost?.toFixed(2) || '0.00'}</td>
-                                                        <td style={{ fontSize: 'var(--text-xs)', fontFamily: 'var(--font-mono, monospace)', whiteSpace: 'nowrap' }}>
-                                                            {(ing.consumed_batches || []).map(b => b.batch_number).join(', ') || '—'}
-                                                        </td>
+                                    {maskRecipes ? (
+                                        <div style={{ marginBottom: 'var(--space-4)' }}>
+                                            <MaskedRecipePanel
+                                                title="Ingredient Details Masked"
+                                                subtitle="Recipe ingredients and batch breakdown are masked for your account."
+                                                rows={3}
+                                            />
+                                        </div>
+                                    ) : (
+                                        <div className="data-table-wrapper" style={{ overflowX: 'auto', marginBottom: 'var(--space-4)' }}>
+                                            <table className="data-table">
+                                                <thead>
+                                                    <tr>
+                                                        <th>Ingredient</th>
+                                                        <th>Type</th>
+                                                        <th>Qty Used</th>
+                                                        <th>Unit</th>
+                                                        <th>Cost (£)</th>
+                                                        <th>Source Batches</th>
                                                     </tr>
-                                                ))}
-                                            </tbody>
-                                        </table>
-                                    </div>
+                                                </thead>
+                                                <tbody>
+                                                    {(viewInvoice.ingredients || []).map((ing, i) => (
+                                                        <tr key={i}>
+                                                            <td style={{ fontWeight: 600 }}>{getTypeIcon(ing.item_type)} {ing.item_name}</td>
+                                                            <td>{ing.item_type === 'raw_meat' ? 'Raw Meat' : 'Grocery'}</td>
+                                                            <td>{ing.required_sub_quantity || ing.required_quantity}</td>
+                                                            <td>
+                                                                {ing.unit}
+                                                                {ing.unit !== ing.master_unit && ing.master_unit && (
+                                                                    <span style={{ fontSize: '11px', color: 'var(--color-text-muted)', display: 'block' }}>
+                                                                        (= {ing.required_quantity} {ing.master_unit})
+                                                                    </span>
+                                                                )}
+                                                            </td>
+                                                            <td style={{ fontWeight: 600 }}>£{ing.cost?.toFixed(2) || '0.00'}</td>
+                                                            <td style={{ fontSize: 'var(--text-xs)', fontFamily: 'var(--font-mono, monospace)', whiteSpace: 'nowrap' }}>
+                                                                {(ing.consumed_batches || []).map(b => b.batch_number).join(', ') || '—'}
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
 
                                     {/* Totals */}
                                     <div className="invoice-totals">

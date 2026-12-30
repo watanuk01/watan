@@ -27,6 +27,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { logAuditEvent, getCurrentActor } from './auditService';
+import { propagateMasterItemUpdates } from './priceSyncService';
 
 // ─── COLLECTIONS ───
 const CUT_TYPES = 'cut_types';
@@ -626,6 +627,7 @@ export const createButcheringOrder = async (orderData) => {
 
     // 2. Create Child Batches in inventory_batches
     const childBatchIds = [];
+    const mappedCkIds = new Set();
     const parentBatchNo = sourceBatch.batch_number || sourceBatch.id;
 
     // Resolve vendor unit cost with multi-tier fallback so cuts never have £0.00
@@ -760,12 +762,17 @@ export const createButcheringOrder = async (orderData) => {
             ].join('\n'),
         };
 
-        // If mapped to CK item, increment the stock in inventory_items
+        // If mapped to CK item, increment the stock in inventory_items and sync latest cut cost
         if (isMappedToCK) {
-            batchRef.update(doc(db, ITEMS, cut.destination_item_id), {
+            const destPatch = {
                 current_stock: increment(Number(cut.weight_kg) || 0),
                 updated_at: serverTimestamp(),
-            });
+            };
+            if (cutCost > 0) {
+                destPatch.cost_price = cutCost;
+            }
+            batchRef.update(doc(db, ITEMS, cut.destination_item_id), destPatch);
+            mappedCkIds.add(cut.destination_item_id);
         }
 
         batchRef.set(childRef, childData);
@@ -808,6 +815,14 @@ export const createButcheringOrder = async (orderData) => {
     batchRef.set(orderRef, butcheringDocData);
 
     await batchRef.commit();
+
+    if (mappedCkIds.size > 0) {
+        try {
+            await propagateMasterItemUpdates([...mappedCkIds]);
+        } catch (syncErr) {
+            console.warn('Butchering cut price propagation warning:', syncErr);
+        }
+    }
 
     await logAuditEvent({
         action: 'butchering_completed',
@@ -1469,6 +1484,7 @@ export const receiveButcherPO = async (poId) => {
 
     const bRef = writeBatch(db);
     const createdBatches = [];
+    const updatedRawMeatIds = new Set();
 
     for (let i = 0; i < items.length; i++) {
         const item = items[i];
@@ -1498,11 +1514,13 @@ export const receiveButcherPO = async (poId) => {
                 updated_at: serverTimestamp(),
             });
             existingItemMap.set(normKey, itemId);
+            if (unitPrice > 0) updatedRawMeatIds.add(itemId);
         } else if (unitPrice > 0) {
             bRef.update(doc(db, ITEMS, itemId), {
                 cost_price: unitPrice,
                 updated_at: serverTimestamp(),
             });
+            updatedRawMeatIds.add(itemId);
         }
 
         const batchData = {
@@ -1544,6 +1562,14 @@ export const receiveButcherPO = async (poId) => {
     });
 
     await bRef.commit();
+
+    if (updatedRawMeatIds.size > 0) {
+        try {
+            await propagateMasterItemUpdates([...updatedRawMeatIds]);
+        } catch (syncErr) {
+            console.warn('Butcher PO price propagation warning:', syncErr);
+        }
+    }
 
     await logAuditEvent({
         action: 'butcher_po_status_changed',
@@ -1622,6 +1648,7 @@ export const updateButcherPO = async (poId, editData) => {
     });
 
     // Sync batches — match by item_name since each PO item creates one batch
+    const updatedEditIds = new Set();
     for (let i = 0; i < newItems.length; i++) {
         const newItem = newItems[i];
         const oldItem = oldItems[i] || {};
@@ -1657,11 +1684,20 @@ export const updateButcherPO = async (poId, editData) => {
                     cost_price: newItem.unit_price,
                     updated_at: serverTimestamp(),
                 });
+                updatedEditIds.add(match.id);
             }
         }
     }
 
     await batchWriter.commit();
+
+    if (updatedEditIds.size > 0) {
+        try {
+            await propagateMasterItemUpdates([...updatedEditIds]);
+        } catch (syncErr) {
+            console.warn('Butcher PO edit price propagation warning:', syncErr);
+        }
+    }
 
     await logAuditEvent({
         action: 'butcher_po_updated',
@@ -1839,10 +1875,14 @@ export const mapCutToCKInventory = async ({ cutBatch, destinationItem, transferW
             updated_at: serverTimestamp(),
         });
 
-        tx.update(destItemDocRef, {
+        const destUpdate = {
             current_stock: increment(transferQty),
             updated_at: serverTimestamp(),
-        });
+        };
+        if (resolvedCost > 0) {
+            destUpdate.cost_price = resolvedCost;
+        }
+        tx.update(destItemDocRef, destUpdate);
 
         const ckBatchData = {
             batch_number: ckBatchNo,
@@ -1876,15 +1916,16 @@ export const mapCutToCKInventory = async ({ cutBatch, destinationItem, transferW
 
         tx.set(newCkBatchRef, ckBatchData);
 
-        if ((!destinationItem.cost_price || destinationItem.cost_price === 0) && resolvedCost > 0) {
-            tx.update(destItemDocRef, {
-                cost_price: resolvedCost,
-                updated_at: serverTimestamp(),
-            });
-        }
-
         return { newRemaining };
     });
+
+    if (resolvedCost > 0 && destinationItem?.id) {
+        try {
+            await propagateMasterItemUpdates([destinationItem.id]);
+        } catch (syncErr) {
+            console.warn('Cut mapping price propagation warning:', syncErr);
+        }
+    }
 
     await logAuditEvent({
         action: 'butcher_cut_mapped_to_ck',

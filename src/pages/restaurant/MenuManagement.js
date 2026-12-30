@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
+import { MaskedInlineRecipe } from '../../components/common/RecipeMask';
 import {
     getMenuItems,
     deleteMenuItem,
@@ -28,7 +29,7 @@ import './Menu.css';
 import './Restaurant.css';
 
 const MenuManagement = () => {
-    const { currentUser } = useAuth();
+    const { currentUser, maskRecipes } = useAuth();
     const restaurantId = currentUser?.uid;
 
     const [menuItems, setMenuItems] = useState([]);
@@ -304,8 +305,9 @@ const MenuManagement = () => {
 
                                 {/* Footer */}
                                 <div className="menu-card-footer">
-                                    <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
-                                        {item.portions?.length || 0} portion{item.portions?.length !== 1 ? 's' : ''} · {totalIngredients} ingredients
+                                    <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                        {item.portions?.length || 0} portion{item.portions?.length !== 1 ? 's' : ''} ·{' '}
+                                        {maskRecipes ? <MaskedInlineRecipe label="Ingredients Masked" compact /> : `${totalIngredients} ingredients`}
                                     </span>
                                     <div className="menu-card-actions">
                                         <button

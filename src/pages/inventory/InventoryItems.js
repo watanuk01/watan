@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useAuth } from '../../contexts/AuthContext';
 import Pagination from '../../components/common/Pagination';
+import { MaskedInlineRecipe, MaskedRecipePanel } from '../../components/common/RecipeMask';
 import {
     getItems,
     getCategories,
@@ -34,6 +36,7 @@ import toast from 'react-hot-toast';
 import './Inventory.css';
 
 const InventoryItems = () => {
+    const { maskRecipes } = useAuth();
     const [items, setItems] = useState([]);
     const [categories, setCategories] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -410,7 +413,9 @@ const InventoryItems = () => {
                                         )}
                                         {activeType === 'cooked_meat' && (
                                             <td>
-                                                {item.recipe?.ingredients?.length > 0 ? (
+                                                {maskRecipes ? (
+                                                    <MaskedInlineRecipe label="Masked" compact />
+                                                ) : item.recipe?.ingredients?.length > 0 ? (
                                                     <span className="badge badge-info">
                                                         {item.recipe.ingredients.length} ingredients
                                                     </span>
@@ -655,11 +660,19 @@ const InventoryItems = () => {
                                             <p style={{ color: 'var(--color-danger)', fontWeight: 600, marginBottom: 'var(--space-1)', fontSize: 'var(--text-sm)' }}>
                                                 🔗 Used as ingredient in {deleteModal.dependencies.usedInRecipes.length} recipe{deleteModal.dependencies.usedInRecipes.length > 1 ? 's' : ''}
                                             </p>
-                                            <ul style={{ margin: 'var(--space-1) 0 0 var(--space-4)', padding: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)' }}>
-                                                {deleteModal.dependencies.usedInRecipes.map(r => (
-                                                    <li key={r.id} style={{ marginBottom: 2 }}>{r.name}</li>
-                                                ))}
-                                            </ul>
+                                            {maskRecipes ? (
+                                                <MaskedRecipePanel
+                                                    title="Dependent Recipes Masked"
+                                                    subtitle="Recipe names using this ingredient are hidden for your account."
+                                                    rows={2}
+                                                />
+                                            ) : (
+                                                <ul style={{ margin: 'var(--space-1) 0 0 var(--space-4)', padding: 0, fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)' }}>
+                                                    {deleteModal.dependencies.usedInRecipes.map(r => (
+                                                        <li key={r.id} style={{ marginBottom: 2 }}>{r.name}</li>
+                                                    ))}
+                                                </ul>
+                                            )}
                                             <p style={{ color: 'var(--color-text-muted)', fontSize: 'var(--text-xs)', marginTop: 'var(--space-2)' }}>
                                                 ⚠️ Deleting this item will cause production errors for the above recipes. Please update their recipes first.
                                             </p>

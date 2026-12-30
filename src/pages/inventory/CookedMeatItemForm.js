@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { useAuth } from '../../contexts/AuthContext';
+import { MaskedRecipePanel } from '../../components/common/RecipeMask';
 import {
     addItem,
     updateItem,
@@ -13,6 +15,7 @@ import { MdClose, MdAdd, MdDelete, MdSearch } from 'react-icons/md';
 import toast from 'react-hot-toast';
 
 const CookedMeatItemForm = ({ item, categories, onSubmit, onClose }) => {
+    const { maskRecipes } = useAuth();
     const isEdit = Boolean(item);
     const [formData, setFormData] = useState({
         name: '',
@@ -489,6 +492,13 @@ const CookedMeatItemForm = ({ item, categories, onSubmit, onClose }) => {
                                 </div>
 
                                 {/* Ingredients List */}
+                                {maskRecipes ? (
+                                    <MaskedRecipePanel
+                                        title="Recipe & Ingredients Masked"
+                                        subtitle="Recipe ingredients, quantities, and ratios are blurred and locked for your account."
+                                        rows={4}
+                                    />
+                                ) : (
                                 <div className="recipe-ingredients">
                                     <div className="recipe-ingredients-header">
                                         <strong>Ingredients ({recipe.ingredients.length})</strong>
@@ -689,6 +699,7 @@ const CookedMeatItemForm = ({ item, categories, onSubmit, onClose }) => {
                                         </div>
                                     )}
                                 </div>
+                                )}
                             </div>
                             {/* ═══════════ END RECIPE BUILDER ═══════════ */}
 

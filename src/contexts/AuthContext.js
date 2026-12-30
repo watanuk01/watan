@@ -183,6 +183,10 @@ export const AuthProvider = ({ children }) => {
         [userProfile, rolePermissions]
     );
 
+    const maskRecipes = Boolean(
+        userProfile?.mask_recipes && userProfile?.role !== 'super_admin'
+    );
+
     const isSuperAdmin = () => hasRole('super_admin');
     const isAdmin = () => hasRole(['admin', 'super_admin']);
     const isCKStaff = () => hasRole(['admin', 'super_admin', 'ck_staff']);
@@ -229,6 +233,7 @@ export const AuthProvider = ({ children }) => {
         isDeliveryPartner,
         canAccessModule,
         hasPermission,
+        maskRecipes,
     };
 
     return (

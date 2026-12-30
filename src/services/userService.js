@@ -67,6 +67,7 @@ export const createUser = async (userData) => {
             phone: phone || '',
             status: 'active',
             password, // Store password for admin visibility per requirements
+            mask_recipes: Boolean(userData.mask_recipes),
             created_at: serverTimestamp(),
             updated_at: serverTimestamp(),
         };
@@ -234,6 +235,33 @@ export const enableUser = async (uid) => {
         status_changed: true,
         details: `Enabled user account ${prevData.name || prevData.email || uid}`,
     });
+};
+
+export const setUserMaskRecipes = async (uid, maskRecipes) => {
+    const userRef = doc(db, 'users', uid);
+    const prevSnap = await getDoc(userRef);
+    const prevData = prevSnap.exists() ? prevSnap.data() : {};
+    const nextVal = Boolean(maskRecipes);
+
+    await updateDoc(userRef, {
+        mask_recipes: nextVal,
+        updated_at: serverTimestamp(),
+    });
+
+    await logAuditEvent({
+        action: 'user_recipe_mask_updated',
+        category: 'access_control',
+        module: 'access_control',
+        entity_type: 'user',
+        entity_id: uid,
+        entity_label: prevData.name || prevData.email || uid,
+        old_status: prevData.mask_recipes ? 'masked' : 'visible',
+        new_status: nextVal ? 'masked' : 'visible',
+        status_changed: true,
+        details: `${nextVal ? 'Masked' : 'Unmasked'} recipes & ingredients for ${prevData.name || prevData.email || uid}`,
+    });
+
+    return nextVal;
 };
 
 /**
