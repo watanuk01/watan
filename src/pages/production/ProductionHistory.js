@@ -28,12 +28,16 @@ const ProductionHistory = () => {
     const [productions, setProductions] = useState([]);
     const [loading, setLoading] = useState(true);
     const [cookedItems, setCookedItems] = useState([]);
-    const [filters, setFilters] = useState({
-        status: '',
-        item_id: '',
-        dateFrom: '',
-        dateTo: '',
-        search: '',
+    const [filters, setFilters] = useState(() => {
+        const d = new Date();
+        d.setDate(d.getDate() - 30);
+        return {
+            status: '',
+            item_id: '',
+            dateFrom: d.toISOString().split('T')[0],
+            dateTo: '',
+            search: '',
+        };
     });
     const [detailModal, setDetailModal] = useState(null);
 
@@ -254,6 +258,15 @@ const ProductionHistory = () => {
                     style={{ maxWidth: 155 }}
                     title="To date"
                 />
+                {(filters.status || filters.item_id || filters.dateFrom || filters.dateTo || filters.search) && (
+                    <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setFilters({ status: '', item_id: '', dateFrom: '', dateTo: '', search: '' })}
+                        title="Show all history"
+                    >
+                        ✕ Clear
+                    </button>
+                )}
                 <button className="btn-refresh" onClick={fetchData}><MdRefresh /></button>
             </div>
 

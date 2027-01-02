@@ -11,6 +11,7 @@
 import { doc, getDoc, setDoc, updateDoc, onSnapshot, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import { logAuditEvent } from './auditService';
+import { cachedQuery, invalidateCache } from '../utils/queryCache';
 
 const ROLE_PERMS_DOC = doc(db, 'settings', 'role_permissions');
 
@@ -374,8 +375,10 @@ export const buildFullRoleMatrix = (storedMatrix = {}, extraRoles = []) => {
 
 export const getRolePermissionsMatrix = async (extraRoles = []) => {
     try {
-        const snap = await getDoc(ROLE_PERMS_DOC);
-        const stored = snap.exists() ? (snap.data().roles || {}) : {};
+        const stored = await cachedQuery('roles:matrix', async () => {
+            const snap = await getDoc(ROLE_PERMS_DOC);
+            return snap.exists() ? (snap.data().roles || {}) : {};
+        }, { ttlMs: 60000 });
         return buildFullRoleMatrix(stored, extraRoles);
     } catch (err) {
         console.warn('Could not load role permissions, using defaults:', err);
@@ -405,6 +408,7 @@ export const saveRolePermissions = async (roleKey, modulePermissions, actor = nu
         },
         updated_at: serverTimestamp(),
     }, { merge: true });
+    invalidateCache('roles');
 
     const enabledModules = Object.entries(normalized)
         .filter(([, p]) => p.enabled)
@@ -435,6 +439,7 @@ export const saveUserAccessOverride = async (uid, targetUser, { use_custom_acces
         custom_permissions: normalized,
         updated_at: serverTimestamp(),
     });
+    invalidateCache('users');
 
     const enabledModules = Object.entries(normalized)
         .filter(([, p]) => p.enabled)

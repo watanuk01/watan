@@ -22,7 +22,7 @@ import {
     fetchWasteByCategory,
     fetchItemDailyTrend,
     fetchItemRestaurantMatrix,
-    fetchRestaurantDirectory,
+    fetchRestaurantNames,
     DATE_PRESETS,
     getPresetDates,
     clearCache,
@@ -179,7 +179,7 @@ const FilterBar = ({ filters, onChange, restaurants }) => {
             )}
 
             {/* Active filter summary */}
-            {(filters.restaurantName || filters.preset !== '30d') && (
+            {(filters.restaurantName || filters.preset !== 'yesterday') && (
                 <div className="dash-filter-active">
                     {filters.preset === 'custom'
                         ? `${filters.dateFrom?.toLocaleDateString('en-GB', { timeZone: 'Europe/London' })} → ${filters.dateTo?.toLocaleDateString('en-GB', { timeZone: 'Europe/London' })}`
@@ -198,7 +198,7 @@ const AdminDashboard = () => {
     const { userProfile } = useAuth();
     const navigate = useNavigate();
 
-    const defaultFilters = { preset: '30d', ...getPresetDates('30d'), restaurantId: null, restaurantName: null };
+    const defaultFilters = { preset: 'yesterday', ...getPresetDates('yesterday'), restaurantId: null, restaurantName: null };
     const [filters, setFilters] = useState(defaultFilters);
     const [restaurants, setRestaurants] = useState([]);
 
@@ -291,13 +291,13 @@ const AdminDashboard = () => {
         }
     }, []); // stable — no date deps; client-side filtering handles all date narrowing
 
-    // Load restaurant list once (EPOS data loads on-demand via Refresh button)
+    // Load lightweight restaurant list once (EPOS data loads on-demand via Refresh button)
     useEffect(() => {
-        fetchRestaurantDirectory().then(setRestaurants).catch(() => { });
+        fetchRestaurantNames().then(setRestaurants).catch(() => { });
     }, []);
 
-    const loadMetrics = useCallback(async (f) => {
-        setLoading(true);
+    const loadMetrics = useCallback(async (f, showSkeleton = false) => {
+        if (showSkeleton) setLoading(true);
         try {
             const data = await fetchDashboardMetrics(f);
             setMetrics(data);
@@ -308,8 +308,8 @@ const AdminDashboard = () => {
         }
     }, []);
 
-    const loadCharts = useCallback(async (f, tLimit = 5) => {
-        setChartsLoading(true);
+    const loadCharts = useCallback(async (f, tLimit = 5, showSkeleton = false) => {
+        if (showSkeleton) setChartsLoading(true);
         try {
             const [inv, daily, itemsRes, rests, waste, trend, matrix] = await Promise.all([
                 fetchInventoryByCategory(),
@@ -336,22 +336,22 @@ const AdminDashboard = () => {
 
     // Initial load
     useEffect(() => {
-        loadMetrics(filters);
-        loadCharts(filters);
+        loadMetrics(filters, !metrics);
+        loadCharts(filters, 5, !invByCategory.length);
         getPettyCashAnalytics().then(setPettyCash).catch(() => { });
     }, []); // eslint-disable-line
 
-    // Re-load when filters change
+    // Re-load when filters change (instant from cache — no skeleton reset)
     const handleFilterChange = useCallback((newFilters) => {
         setFilters(newFilters);
-        loadMetrics(newFilters);
-        loadCharts(newFilters);
-    }, [loadMetrics, loadCharts]);
+        loadMetrics(newFilters, !metrics);
+        loadCharts(newFilters, 5, !invByCategory.length);
+    }, [loadMetrics, loadCharts, metrics, invByCategory.length]);
 
     const handleRefresh = () => {
         clearCache();
-        loadMetrics(filters);
-        loadCharts(filters);
+        loadMetrics(filters, true);
+        loadCharts(filters, 5, true);
     };
 
     const quickActions = [
@@ -375,7 +375,7 @@ const AdminDashboard = () => {
         // { label: 'Seed Data', icon: MdUploadFile, path: null, color: '#6366f1', onClick: () => { setShowSeedModal(true); setSeedFile(null); setSeedLogs([]); setSeedConfirmed(false); setSeedDone(false); } },
     ];
 
-    const isFiltered = filters.restaurantName || filters.preset !== '30d';
+    const isFiltered = filters.restaurantName || filters.preset !== 'yesterday';
 
     return (
         <div className="dashboard-page">

@@ -27,11 +27,15 @@ const ProductionInvoices = () => {
     const [cookedItems, setCookedItems] = useState([]);
     const [currentPage, setCurrentPage] = useState(1);
     const [itemsPerPage, setItemsPerPage] = useState(15);
-    const [filters, setFilters] = useState({
-        item_id: '',
-        dateFrom: '',
-        dateTo: '',
-        search: '',
+    const [filters, setFilters] = useState(() => {
+        const d = new Date();
+        d.setDate(d.getDate() - 30);
+        return {
+            item_id: '',
+            dateFrom: d.toISOString().split('T')[0],
+            dateTo: '',
+            search: '',
+        };
     });
     const [viewInvoice, setViewInvoice] = useState(null);
     const printRef = useRef();
@@ -278,6 +282,15 @@ const ProductionInvoices = () => {
                     onChange={e => setFilters(f => ({ ...f, dateTo: e.target.value }))}
                     style={{ maxWidth: 155 }}
                 />
+                {(filters.item_id || filters.dateFrom || filters.dateTo || filters.search) && (
+                    <button
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => setFilters({ item_id: '', dateFrom: '', dateTo: '', search: '' })}
+                        title="Show all invoices"
+                    >
+                        ✕ Clear
+                    </button>
+                )}
                 <button className="btn-refresh" onClick={fetchData}><MdRefresh /></button>
             </div>
 

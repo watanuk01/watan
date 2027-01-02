@@ -23,10 +23,11 @@ import {
     increment,
 } from 'firebase/firestore';
 import { db } from '../firebase';
-import { adjustStock, consumeBatch } from './inventoryService';
+import { adjustStock, consumeBatch, deductStockFIFO, getItems, getCategories, sortBatchesFIFO } from './inventoryService';
 import { getRestaurantItem, adjustRestaurantStock, resolveRestaurantIds } from './restaurantInventoryService';
 import { notifyWasteUpdated, notifyWasteDeleted } from './notificationService';
 import { logAuditEvent } from './auditService';
+import { cachedQuery, invalidateCache } from '../utils/queryCache';
 
 // ─── COLLECTIONS ───
 const WASTE_EVENTS = 'waste_events';
@@ -117,7 +118,8 @@ export const logWasteEvent = async (data) => {
 
     const ref = await addDoc(collection(db, WASTE_EVENTS), wasteDoc);
 
-    // Deduct stock from inventory
+    // Deduct stock from inventory (using FIFO when no specific batch is selected)
+    let wasteBatches = [];
     if (data.quantity > 0 && data.item_id) {
         try {
             if (data.location_type === 'restaurant' && data.location_id) {
@@ -128,15 +130,22 @@ export const logWasteEvent = async (data) => {
                     console.warn(`Restaurant item not found for waste deduction (ID: ${data.item_id})`);
                 }
             } else if (data.batch_id) {
-                // Deduct from specific batch
                 await consumeBatch(data.batch_id, data.quantity, data.item_id);
+                wasteBatches = [{ batch_id: data.batch_id, batch_number: data.batch_number || data.batch_id, quantity_deducted: Number(data.quantity) || 0 }];
             } else {
-                // General stock deduction
-                await adjustStock(data.item_id, -data.quantity, `Waste: ${data.category}`, null);
+                wasteBatches = await deductStockFIFO(data.item_id, data.quantity);
             }
         } catch (err) {
             console.error('Stock deduction failed (waste still logged):', err);
         }
+    }
+
+    if (wasteBatches.length > 0 && !data.batch_id) {
+        updateDoc(ref, {
+            consumed_batches: wasteBatches,
+            batch_id: wasteBatches[0].batch_id,
+            batch_number: wasteBatches.map(b => b.batch_number).join(', '),
+        }).catch(() => {});
     }
 
     await logAuditEvent({
@@ -151,6 +160,7 @@ export const logWasteEvent = async (data) => {
         details: `Logged ${data.category || 'other'} waste at ${data.location_name || 'Central Kitchen'}`,
         actor: data.submitted_by,
     });
+    invalidateCache('waste', 'inv', 'analytics');
 
     return { id: ref.id, ...wasteDoc };
 };
@@ -170,47 +180,42 @@ export const logWasteEvent = async (data) => {
  * @param {boolean} [filters.includeDeleted] — false by default
  */
 export const getWasteEvents = async (filters = {}) => {
-    const constraints = [];
-    let aliasNormSet = null;
+    let events = await cachedQuery('waste:all', async () => {
+        const snap = await getDocs(collection(db, WASTE_EVENTS));
+        const list = snap.docs.map(d => ({
+            id: d.id,
+            ...d.data(),
+            created_at: d.data().created_at?.toDate?.() || null,
+            updated_at: d.data().updated_at?.toDate?.() || null,
+        }));
+        list.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+        return list;
+    }, { ttlMs: 30000 });
 
     if (!filters.includeDeleted) {
-        constraints.push(where('status', '==', 'active'));
+        events = events.filter(e => e.status === 'active');
     }
     if (filters.location_type) {
-        constraints.push(where('location_type', '==', filters.location_type));
+        events = events.filter(e => e.location_type === filters.location_type);
     }
     if (filters.location_id) {
         const aliases = await resolveRestaurantIds(filters.location_id);
         const cleanAliases = Array.from(new Set(
             aliases.flatMap(a => [String(a), String(a).trim()]).filter(Boolean)
         ));
-        aliasNormSet = new Set(cleanAliases.map(a => a.toLowerCase()));
-        if (cleanAliases.length > 0 && cleanAliases.length <= 10) {
-            constraints.push(where('location_id', 'in', cleanAliases));
+        const aliasNormSet = new Set(cleanAliases.map(a => a.toLowerCase()));
+        if (aliasNormSet.size > 0) {
+            events = events.filter(e =>
+                aliasNormSet.has(String(e.location_id || '').trim().toLowerCase()) ||
+                aliasNormSet.has(String(e.location_name || '').trim().toLowerCase())
+            );
         }
     }
     if (filters.category) {
-        constraints.push(where('category', '==', filters.category));
+        events = events.filter(e => e.category === filters.category);
     }
     if (filters.item_type) {
-        constraints.push(where('item_type', '==', filters.item_type));
-    }
-
-    const q = query(collection(db, WASTE_EVENTS), ...constraints);
-    const snap = await getDocs(q);
-
-    let events = snap.docs.map(d => ({
-        id: d.id,
-        ...d.data(),
-        created_at: d.data().created_at?.toDate?.() || null,
-        updated_at: d.data().updated_at?.toDate?.() || null,
-    }));
-
-    if (aliasNormSet && aliasNormSet.size > 0) {
-        events = events.filter(e =>
-            aliasNormSet.has(String(e.location_id || '').trim().toLowerCase()) ||
-            aliasNormSet.has(String(e.location_name || '').trim().toLowerCase())
-        );
+        events = events.filter(e => e.item_type === filters.item_type);
     }
 
     const toDateBoundary = (val, isEnd) => {
@@ -233,7 +238,6 @@ export const getWasteEvents = async (filters = {}) => {
         return d;
     };
 
-    // Client-side date filtering
     if (filters.dateFrom) {
         const from = toDateBoundary(filters.dateFrom, false);
         if (from) events = events.filter(e => e.created_at && e.created_at >= from);
@@ -243,8 +247,6 @@ export const getWasteEvents = async (filters = {}) => {
         if (to) events = events.filter(e => e.created_at && e.created_at <= to);
     }
 
-    // Sort by created_at descending
-    events.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
     return events;
 };
 
@@ -570,31 +572,29 @@ export const detectExpiredBatches = async (adminUser) => {
 // ═══════════════════════════════════════════
 
 export const getItemsForWasteLog = async () => {
-    // Load categories for name resolution
-    const catSnap = await getDocs(collection(db, 'inventory_categories'));
+    const [cats, items] = await Promise.all([
+        getCategories().catch(() => []),
+        getItems(),
+    ]);
     const catMap = {};
-    catSnap.docs.forEach(d => { catMap[d.id] = d.data().name || ''; });
+    cats.forEach(c => { catMap[c.id] = c.name || ''; });
 
-    const snap = await getDocs(collection(db, ITEMS));
-    return snap.docs
-        .map(d => {
-            const data = d.data();
-            return {
-                id: d.id,
-                name: data.name,
-                item_type: data.item_type,
-                unit: data.unit,
-                current_stock: data.current_stock || 0,
-                cost_price: data.cost_price || 0,
-                selling_price: data.selling_price || 0,
-                category_name: data.category_name || catMap[data.category_id] || '',
-            };
-        })
-        .sort((a, b) => a.name.localeCompare(b.name));
+    return items
+        .map(data => ({
+            id: data.id,
+            name: data.name,
+            item_type: data.item_type,
+            unit: data.unit,
+            current_stock: data.current_stock || 0,
+            cost_price: data.cost_price || 0,
+            selling_price: data.selling_price || 0,
+            category_name: data.category_name || catMap[data.category_id] || '',
+        }))
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
 };
 
 /**
- * Get batches for a specific item (for optional batch linking)
+ * Get batches for a specific item (sorted FIFO, live remaining_qty only, excluding butcher stock)
  */
 export const getBatchesForItem = async (itemId) => {
     const q = query(
@@ -603,13 +603,24 @@ export const getBatchesForItem = async (itemId) => {
         where('status', '==', 'available')
     );
     const snap = await getDocs(q);
-    return snap.docs
-        .map(d => ({
-            id: d.id,
-            batch_number: d.data().batch_number,
-            current_quantity: d.data().current_quantity || d.data().quantity || 0,
-            expiry_date: d.data().expiry_date?.toDate?.() || null,
-            unit: d.data().unit || '',
-        }))
-        .sort((a, b) => (a.expiry_date || 0) - (b.expiry_date || 0));
+    const raw = snap.docs
+        .map(d => {
+            const data = d.data();
+            const rem = Number(data.remaining_qty ?? data.remaining_weight_kg ?? data.quantity ?? 0);
+            return {
+                id: d.id,
+                batch_number: data.batch_number,
+                current_quantity: Math.round(rem * 1000) / 1000,
+                remaining_qty: Math.round(rem * 1000) / 1000,
+                created_at: data.created_at?.toDate?.() || null,
+                manufactured_date: data.manufactured_date?.toDate?.() || null,
+                expiry_date: data.expiry_date?.toDate?.() || null,
+                is_butcher_inventory: Boolean(data.is_butcher_inventory),
+                is_waste: Boolean(data.is_waste),
+                unit: data.unit || '',
+            };
+        })
+        .filter(b => !b.is_butcher_inventory && !b.is_waste && b.current_quantity > 0.0001);
+
+    return sortBatchesFIFO(raw);
 };

@@ -76,8 +76,8 @@ const InventoryItems = () => {
     }, [loadCategories]);
 
     // Load items for active type + optional category filter
-    const loadItems = useCallback(async () => {
-        setLoading(true);
+    const loadItems = useCallback(async (showSkeleton = false) => {
+        if (showSkeleton) setLoading(true);
         try {
             const filters = { item_type: activeType };
             if (selectedCategory !== 'all') {
@@ -93,8 +93,8 @@ const InventoryItems = () => {
     }, [activeType, selectedCategory]);
 
     useEffect(() => {
-        loadItems();
-    }, [loadItems]);
+        loadItems(items.length === 0);
+    }, [loadItems]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // Open delete modal with dependency check
     const openDeleteModal = async (item) => {
@@ -112,12 +112,13 @@ const InventoryItems = () => {
 
     const handleDeleteItem = async (force = false) => {
         if (!deleteModal?.item) return;
+        const deletedId = deleteModal.item.id;
         setDeleting(true);
         try {
-            await deleteItem(deleteModal.item.id, { force });
+            await deleteItem(deletedId, { force });
+            setItems(prev => prev.filter(i => i.id !== deletedId));
             toast.success('Item deleted successfully');
             setDeleteModal(null);
-            loadItems();
         } catch (err) {
             toast.error(err.message);
         } finally {
@@ -477,14 +478,13 @@ const InventoryItems = () => {
                                                     disabled={togglingId === item.id}
                                                     checked={isEnabled}
                                                     onChange={async () => {
+                                                        const nextVal = !isEnabled;
+                                                        setItems(prev => prev.map(it => it.id === item.id ? { ...it, enabled: nextVal } : it));
                                                         try {
-                                                            setTogglingId(item.id);
-                                                            await toggleItemEnabled(item.id, !isEnabled);
-                                                            await loadItems();
+                                                            await toggleItemEnabled(item.id, nextVal);
                                                         } catch (err) {
+                                                            setItems(prev => prev.map(it => it.id === item.id ? { ...it, enabled: isEnabled } : it));
                                                             toast.error('Failed to update visibility');
-                                                        } finally {
-                                                            setTogglingId(null);
                                                         }
                                                     }}
                                                 />
@@ -514,14 +514,13 @@ const InventoryItems = () => {
                                                 disabled={togglingId === item.id}
                                                 checked={isEnabled}
                                                 onChange={async () => {
+                                                    const nextVal = !isEnabled;
+                                                    setItems(prev => prev.map(it => it.id === item.id ? { ...it, enabled: nextVal } : it));
                                                     try {
-                                                        setTogglingId(item.id);
-                                                        await toggleItemEnabled(item.id, !isEnabled);
-                                                        await loadItems();
+                                                        await toggleItemEnabled(item.id, nextVal);
                                                     } catch (err) {
+                                                        setItems(prev => prev.map(it => it.id === item.id ? { ...it, enabled: isEnabled } : it));
                                                         toast.error('Failed to update visibility');
-                                                    } finally {
-                                                        setTogglingId(null);
                                                     }
                                                 }}
                                             />

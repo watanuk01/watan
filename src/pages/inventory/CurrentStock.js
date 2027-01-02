@@ -6,6 +6,7 @@ import {
     adjustStock,
     adjustStockBatchAware,
     getBatches,
+    sortBatchesFIFO,
     ITEM_TYPES,
     resolveToBaseUnit,
 } from '../../services/inventoryService';
@@ -163,12 +164,18 @@ const CurrentStock = () => {
             const expDate = new Date(Date.now() + defaultDays * 24 * 60 * 60 * 1000);
             setExpiryDate(expDate.toISOString().split('T')[0]);
 
-            // Load available batches
+            // Load live available CK batches in strict FIFO order (oldest first)
             setLoadingBatches(true);
             try {
-                const batches = await getBatches({ item_id: item.id, status: 'available' });
-                batches.sort((a, b) => (a.created_at || 0) - (b.created_at || 0));
-                setAvailableBatches(batches);
+                const batches = await getBatches({ item_id: item.id, status: 'available' }, { force: true });
+                const valid = sortBatchesFIFO(
+                    batches.filter(b =>
+                        b.is_butcher_inventory !== true &&
+                        b.is_waste !== true &&
+                        Number(b.remaining_qty ?? b.remaining_weight_kg ?? 0) > 0.0001
+                    )
+                );
+                setAvailableBatches(valid);
             } catch {
                 setAvailableBatches([]);
             } finally {

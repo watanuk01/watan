@@ -27,7 +27,8 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { logAuditEvent, getCurrentActor } from './auditService';
-import { propagateMasterItemUpdates } from './priceSyncService';
+import { propagateMasterItemUpdatesInBackground } from './priceSyncService';
+import { cachedQuery, invalidateCache } from '../utils/queryCache';
 
 // ─── COLLECTIONS ───
 const CUT_TYPES = 'cut_types';
@@ -114,7 +115,7 @@ export const seedCutTypesIfEmpty = async () => {
 };
 
 /** Get all Cut Types */
-export const getCutTypes = async () => {
+export const getCutTypes = () => cachedQuery('butcher:cut_types', async () => {
     await seedCutTypesIfEmpty();
     try {
         const snap = await getDocs(collection(db, CUT_TYPES));
@@ -124,7 +125,7 @@ export const getCutTypes = async () => {
         console.error('Error fetching cut types:', err);
         return DEFAULT_CUT_TYPES.map((c, i) => ({ id: `default-${i}`, ...c }));
     }
-};
+}, { ttlMs: 120000 });
 
 /** Create a new Cut Type for admin cut types */
 export const createCutType = async (data) => {
@@ -160,6 +161,7 @@ export const updateCutType = async (id, data) => {
         default_ck_item_name: data.default_ck_item_name || '',
         updated_at: serverTimestamp(),
     });
+    invalidateCache('butcher');
     await logAuditEvent({
         action: 'cut_type_updated',
         category: 'butchering',
@@ -176,6 +178,7 @@ export const deleteCutType = async (id) => {
     const snap = await getDoc(doc(db, CUT_TYPES, id));
     const name = snap.exists() ? snap.data().name : id;
     await deleteDoc(doc(db, CUT_TYPES, id));
+    invalidateCache('butcher');
     await logAuditEvent({
         action: 'cut_type_deleted',
         category: 'butchering',
@@ -198,7 +201,7 @@ const ANIMAL_TYPES = ['Lamb', 'Mutton', 'Goat', 'Chicken', 'Beef', 'Seafood', 'P
 export { ANIMAL_TYPES };
 
 /** Get all Animal master records */
-export const getAnimals = async () => {
+export const getAnimals = () => cachedQuery('butcher:animals', async () => {
     try {
         const snap = await getDocs(collection(db, BUTCHER_ANIMALS));
         const list = snap.docs.map(d => {
@@ -215,7 +218,7 @@ export const getAnimals = async () => {
         console.error('Error fetching animals:', err);
         return [];
     }
-};
+}, { ttlMs: 120000 });
 
 /** Get a single Animal by ID */
 export const getAnimalById = async (id) => {
@@ -815,13 +818,10 @@ export const createButcheringOrder = async (orderData) => {
     batchRef.set(orderRef, butcheringDocData);
 
     await batchRef.commit();
+    invalidateCache('butcher', 'inv', 'analytics');
 
     if (mappedCkIds.size > 0) {
-        try {
-            await propagateMasterItemUpdates([...mappedCkIds]);
-        } catch (syncErr) {
-            console.warn('Butchering cut price propagation warning:', syncErr);
-        }
+        propagateMasterItemUpdatesInBackground([...mappedCkIds]);
     }
 
     await logAuditEvent({
@@ -845,7 +845,7 @@ export const createButcheringOrder = async (orderData) => {
 };
 
 /** Get Butchering Orders history */
-export const getButcheringOrders = async () => {
+export const getButcheringOrders = () => cachedQuery('butcher:orders', async () => {
     try {
         const snap = await getDocs(collection(db, BUTCHERING_ORDERS));
         const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -858,7 +858,7 @@ export const getButcheringOrders = async () => {
         console.error('Error fetching butchering orders:', err);
         return [];
     }
-};
+}, { ttlMs: 45000 });
 
 // ═══════════════════════════════════════════
 // 3. BATCH TRACEABILITY & GENEALOGY TREE
@@ -1562,13 +1562,10 @@ export const receiveButcherPO = async (poId) => {
     });
 
     await bRef.commit();
+    invalidateCache('butcher', 'inv', 'po', 'analytics');
 
     if (updatedRawMeatIds.size > 0) {
-        try {
-            await propagateMasterItemUpdates([...updatedRawMeatIds]);
-        } catch (syncErr) {
-            console.warn('Butcher PO price propagation warning:', syncErr);
-        }
+        propagateMasterItemUpdatesInBackground([...updatedRawMeatIds]);
     }
 
     await logAuditEvent({
@@ -1588,7 +1585,7 @@ export const receiveButcherPO = async (poId) => {
 };
 
 /** Get all Butcher Purchase Orders */
-export const getButcherPurchaseOrders = async () => {
+export const getButcherPurchaseOrders = () => cachedQuery('butcher:pos', async () => {
     try {
         const snap = await getDocs(query(collection(db, PURCHASE_ORDERS), where('is_butcher_po', '==', true)));
         const list = snap.docs.map(d => {
@@ -1608,7 +1605,7 @@ export const getButcherPurchaseOrders = async () => {
         console.error('Error fetching butcher POs:', err);
         return [];
     }
-};
+}, { ttlMs: 45000 });
 
 /**
  * Update/Review a received Butcher PO — edits vendor, notes, item quantities/prices
@@ -1690,13 +1687,10 @@ export const updateButcherPO = async (poId, editData) => {
     }
 
     await batchWriter.commit();
+    invalidateCache('butcher', 'inv', 'po', 'analytics');
 
     if (updatedEditIds.size > 0) {
-        try {
-            await propagateMasterItemUpdates([...updatedEditIds]);
-        } catch (syncErr) {
-            console.warn('Butcher PO edit price propagation warning:', syncErr);
-        }
+        propagateMasterItemUpdatesInBackground([...updatedEditIds]);
     }
 
     await logAuditEvent({
@@ -1722,7 +1716,7 @@ export const updateButcherPO = async (poId, editData) => {
 };
 
 /** Get butcher inventory — received uncut meat batches */
-export const getButcherInventory = async () => {
+export const getButcherInventory = () => cachedQuery('butcher:inv', async () => {
     try {
         const snap = await getDocs(collection(db, BATCHES));
         const allBatches = snap.docs.map(d => {
@@ -1749,9 +1743,6 @@ export const getButcherInventory = async () => {
                 ...b,
                 quantity: cleanWeight,
                 remaining_weight_kg: cleanWeight,
-                // Older orders incorrectly saved a completed status while retaining
-                // a positive parent balance. Treat those as partial so old data is
-                // immediately usable without a manual database migration.
                 butchered_status: b.butchered_status === 'completed' ? 'partial' : (b.butchered_status || 'pending'),
             };
         }).sort((a, b) => {
@@ -1763,10 +1754,10 @@ export const getButcherInventory = async () => {
         console.error('Error fetching butcher inventory:', err);
         return [];
     }
-};
+}, { ttlMs: 30000 });
 
 /** Cut batches produced by butchering which still have usable stock. */
-export const getButcherCutInventory = async () => {
+export const getButcherCutInventory = () => cachedQuery('butcher:cuts', async () => {
     try {
         const snap = await getDocs(collection(db, BATCHES));
         return snap.docs.map(d => {
@@ -1793,7 +1784,7 @@ export const getButcherCutInventory = async () => {
         console.error('Error fetching butcher cut inventory:', err);
         return [];
     }
-};
+}, { ttlMs: 30000 });
 
 /**
  * Map/transfer a butchered cut meat batch into Central Kitchen (CK) inventory.
@@ -1920,12 +1911,9 @@ export const mapCutToCKInventory = async ({ cutBatch, destinationItem, transferW
     });
 
     if (resolvedCost > 0 && destinationItem?.id) {
-        try {
-            await propagateMasterItemUpdates([destinationItem.id]);
-        } catch (syncErr) {
-            console.warn('Cut mapping price propagation warning:', syncErr);
-        }
+        propagateMasterItemUpdatesInBackground([destinationItem.id]);
     }
+    invalidateCache('butcher', 'inv', 'analytics');
 
     await logAuditEvent({
         action: 'butcher_cut_mapped_to_ck',

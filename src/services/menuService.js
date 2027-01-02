@@ -25,6 +25,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { logAuditEvent } from './auditService';
+import { cachedQuery, invalidateCache } from '../utils/queryCache';
 
 // ─── COLLECTION ───
 const MENU_ITEMS = 'menu_items';
@@ -311,26 +312,25 @@ export const getConversionToMaster = (selectedUnit, inventoryItem) => {
  * Fetch all menu items for a restaurant.
  */
 export const getMenuItems = async (restaurantId, filters = {}) => {
-    const constraints = [where('restaurant_id', '==', restaurantId)];
+    let items = await cachedQuery(`menus:${restaurantId || 'all'}`, async () => {
+        const q = query(collection(db, MENU_ITEMS), where('restaurant_id', '==', restaurantId));
+        const snap = await getDocs(q);
+        const list = snap.docs.map(d => ({
+            id: d.id,
+            ...d.data(),
+            created_at: d.data().created_at?.toDate?.() || null,
+            updated_at: d.data().updated_at?.toDate?.() || null,
+        }));
+        list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        return list;
+    }, { ttlMs: 45000 });
 
     if (filters.category) {
-        constraints.push(where('category', '==', filters.category));
+        items = items.filter(i => i.category === filters.category);
     }
     if (typeof filters.is_active === 'boolean') {
-        constraints.push(where('is_active', '==', filters.is_active));
+        items = items.filter(i => (i.is_active !== false) === filters.is_active);
     }
-
-    const q = query(collection(db, MENU_ITEMS), ...constraints);
-    const snap = await getDocs(q);
-
-    let items = snap.docs.map(d => ({
-        id: d.id,
-        ...d.data(),
-        created_at: d.data().created_at?.toDate?.() || null,
-        updated_at: d.data().updated_at?.toDate?.() || null,
-    }));
-
-    // Client-side search
     if (filters.search) {
         const s = filters.search.toLowerCase();
         items = items.filter(i =>
@@ -339,8 +339,6 @@ export const getMenuItems = async (restaurantId, filters = {}) => {
         );
     }
 
-    // Sort by name
-    items.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
     return items;
 };
 
@@ -411,6 +409,7 @@ export const createMenuItem = async (data) => {
     };
 
     await setDoc(ref, menuItem);
+    invalidateCache('menus');
     await logAuditEvent({
         action: 'menu_item_created',
         category: 'menu',
@@ -465,6 +464,7 @@ export const updateMenuItem = async (menuItemId, updates) => {
         ...updates,
         updated_at: serverTimestamp(),
     });
+    invalidateCache('menus');
     await logAuditEvent({
         action: 'menu_item_updated',
         category: 'menu',
@@ -484,6 +484,7 @@ export const deleteMenuItem = async (menuItemId) => {
     const snap = await getDoc(ref);
     const prev = snap.exists() ? snap.data() : {};
     await deleteDoc(ref);
+    invalidateCache('menus');
     await logAuditEvent({
         action: 'menu_item_deleted',
         category: 'menu',
@@ -512,6 +513,7 @@ export const toggleMenuItemActive = async (menuItemId) => {
         is_active: !currentActive,
         updated_at: serverTimestamp(),
     });
+    invalidateCache('menus');
 
     await logAuditEvent({
         action: 'menu_item_status_changed',

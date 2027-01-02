@@ -105,7 +105,7 @@ const UndeliveredOrders = () => {
                 userProfile?.name || 'Delivery Partner'
             );
             toast.success('Order assigned to you successfully!');
-            await loadOrders();
+            setOrders(prev => prev.filter(o => o.id !== orderId));
         } catch (err) {
             toast.error(err.message || 'Failed to assign order');
         } finally {

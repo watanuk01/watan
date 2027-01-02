@@ -82,10 +82,10 @@ const DeliveryOrders = () => {
             ));
             setLoading(false);
         });
-        // Subscribe to all orders for the pool (ready_for_pickup)
+        // Subscribe only to ready_for_pickup pool orders (avoids downloading historical delivered orders)
         const unsubPool = subscribeToOrders((allOrders) => {
             setPoolOrders(allOrders.filter(o => o.status === 'ready_for_pickup'));
-        });
+        }, { status: 'ready_for_pickup' });
         return () => { unsubPartner(); unsubPool(); };
     }, [currentUser.uid]);
 

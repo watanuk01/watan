@@ -65,9 +65,10 @@ const InProgress = () => {
                 `✅ ${result.actual_output}${completeModal.item_unit || 'kg'} ${completeModal.item_name} produced!\nBatch: ${result.batch_number}\nInvoice: ${result.invoice_number}`,
                 { duration: 5000 }
             );
+            const completedId = completeModal.id;
             setCompleteModal(null);
             setActualOutput('');
-            fetchProductions();
+            setProductions(prev => prev.filter(p => p.id !== completedId));
         } catch (err) {
             toast.error(err.message || 'Failed to complete production');
         } finally {
@@ -80,7 +81,7 @@ const InProgress = () => {
             await cancelProduction(prodId, 'Cancelled by user');
             toast.success('Production cancelled');
             setCancelConfirm(null);
-            fetchProductions();
+            setProductions(prev => prev.filter(p => p.id !== prodId));
         } catch (err) {
             toast.error('Failed to cancel production');
         }

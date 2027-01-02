@@ -24,7 +24,7 @@ const Batches = () => {
     const [items, setItems] = useState([]);
     const [loading, setLoading] = useState(true);
     const [searchQuery, setSearchQuery] = useState('');
-    const [statusFilter, setStatusFilter] = useState('all');
+    const [statusFilter, setStatusFilter] = useState('available');
     const [typeFilter, setTypeFilter] = useState('all');
     const [itemFilter, setItemFilter] = useState('all');
     const [showAddModal, setShowAddModal] = useState(false);

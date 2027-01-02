@@ -26,11 +26,30 @@ const DeliveryAnalytics = () => {
     const [filterPartner, setFilterPartner] = useState('');
     const [filterRestaurant, setFilterRestaurant] = useState('');
 
+    const subDateFromMs = useMemo(() => {
+        const now = new Date();
+        if (dateRange === '7days') {
+            now.setDate(now.getDate() - 7);
+        } else if (dateRange === '30days') {
+            now.setDate(now.getDate() - 30);
+        } else if (dateRange === '90days') {
+            now.setDate(now.getDate() - 90);
+        } else if (dateRange === 'custom' && customStart) {
+            const s = new Date(customStart);
+            if (!isNaN(s.getTime())) { s.setHours(0, 0, 0, 0); return s.getTime(); }
+            now.setDate(now.getDate() - 30);
+        } else {
+            now.setDate(now.getDate() - 30);
+        }
+        now.setHours(0, 0, 0, 0);
+        return now.getTime();
+    }, [dateRange, customStart]);
+
     const loadData = useCallback(async () => {
         setLoading(true);
         try {
             const [allOrders, allPartners] = await Promise.all([
-                getOrders(),
+                getOrders({ date_from: new Date(subDateFromMs) }),
                 getUsersByRole('delivery_partner'),
             ]);
             setOrders(allOrders);
@@ -41,20 +60,18 @@ const DeliveryAnalytics = () => {
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [subDateFromMs]);
 
-    useEffect(() => { loadData(); }, [loadData]);
-
-    // Real-time subscription for live updates
+    // Real-time window-scoped subscription for live updates (no duplicate full-collection fetch)
     useEffect(() => {
-        setLoading(true);
+        setLoading(orders.length === 0);
         getUsersByRole('delivery_partner').then(setPartners).catch(console.error);
         const unsubscribe = subscribeToOrders((allOrders) => {
             setOrders(allOrders);
             setLoading(false);
-        });
+        }, { dateFrom: new Date(subDateFromMs) });
         return () => unsubscribe();
-    }, []);
+    }, [subDateFromMs]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // Date-filtered orders
     const filteredOrders = useMemo(() => {

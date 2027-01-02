@@ -93,23 +93,28 @@ const MenuManagement = () => {
     };
 
     const handleToggleActive = async (item) => {
+        const currentActive = item.is_active !== false;
+        const nextActive = !currentActive;
+        setMenuItems(prev => prev.map(m => m.id === item.id ? { ...m, is_active: nextActive } : m));
         try {
             const newState = await toggleMenuItemActive(item.id);
             toast.success(`"${item.name}" ${newState ? 'activated' : 'deactivated'}`);
-            fetchData();
         } catch (err) {
+            setMenuItems(prev => prev.map(m => m.id === item.id ? { ...m, is_active: currentActive } : m));
             toast.error('Failed to toggle status');
         }
     };
 
     const handleDelete = async () => {
         if (!deleteTarget) return;
+        const targetId = deleteTarget.id;
+        const targetName = deleteTarget.name;
         setDeleting(true);
         try {
-            await deleteMenuItem(deleteTarget.id);
-            toast.success(`"${deleteTarget.name}" deleted`);
+            await deleteMenuItem(targetId);
+            setMenuItems(prev => prev.filter(m => m.id !== targetId));
+            toast.success(`"${targetName}" deleted`);
             setDeleteTarget(null);
-            fetchData();
         } catch (err) {
             toast.error('Failed to delete');
         } finally {

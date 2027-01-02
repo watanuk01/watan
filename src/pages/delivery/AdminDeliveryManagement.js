@@ -49,8 +49,11 @@ const AdminDeliveryManagement = () => {
     const loadData = useCallback(async () => {
         setLoading(true);
         try {
+            const since = new Date();
+            since.setDate(since.getDate() - 45);
+            since.setHours(0, 0, 0, 0);
             const [orders, partners] = await Promise.all([
-                getOrders(),
+                getOrders({ date_from: since }),
                 getUsersByRole('delivery_partner'),
             ]);
             setAllOrders(orders);
@@ -63,16 +66,17 @@ const AdminDeliveryManagement = () => {
         }
     }, []);
 
-    // Real-time subscription for live updates
+    // Real-time window-scoped subscription for live updates (last 45 days)
     useEffect(() => {
         setLoading(true);
-        // Load partners once
         getUsersByRole('delivery_partner').then(setDeliveryPartners).catch(console.error);
-        // Subscribe to all orders
+        const since = new Date();
+        since.setDate(since.getDate() - 45);
+        since.setHours(0, 0, 0, 0);
         const unsubscribe = subscribeToOrders((orders) => {
             setAllOrders(orders);
             setLoading(false);
-        });
+        }, { dateFrom: since });
         return () => unsubscribe();
     }, []);
 

@@ -54,13 +54,12 @@ const PendingOrders = () => {
     const [receiving, setReceiving] = useState(false);
     const [cancelConfirm, setCancelConfirm] = useState(null);
 
-    const fetchOrders = useCallback(async () => {
-        setLoading(true);
+    const fetchOrders = useCallback(async (showSkeleton = false) => {
+        if (showSkeleton) setLoading(true);
         try {
             const filterObj = isRestaurantUser ? { restaurant_id: restaurantId } : {};
-            const pending = await getPurchaseOrders({ status: 'pending', ...filterObj });
-            const partial = await getPurchaseOrders({ status: 'partially_received', ...filterObj });
-            setOrders([...pending, ...partial]);
+            const allPos = await getPurchaseOrders(filterObj);
+            setOrders(allPos.filter(o => o.status === 'pending' || o.status === 'partially_received'));
         } catch (err) {
             toast.error('Failed to load orders');
         } finally {
@@ -68,7 +67,7 @@ const PendingOrders = () => {
         }
     }, [isRestaurantUser, restaurantId]);
 
-    useEffect(() => { fetchOrders(); }, [fetchOrders]);
+    useEffect(() => { fetchOrders(orders.length === 0); }, [fetchOrders]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const [receiveVendor, setReceiveVendor] = useState('ABC Meat Suppliers');
     const [vendors, setVendors] = useState([]);
@@ -139,8 +138,13 @@ const PendingOrders = () => {
                 { vendor: receiveVendor, invoice_no: invoiceNo, invoice_date: invoiceDate, receive_date: receiveDate, receive_time: receiveTime, receive_notes: receiveNotes },
             );
             toast.success(`Order ${receiveModal.po_number} — ${result.status === 'received' ? 'Fully Received' : 'Partially Received'}`);
+            const orderId = receiveModal.id;
             setReceiveModal(null);
-            fetchOrders();
+            if (result.status === 'received') {
+                setOrders(prev => prev.filter(o => o.id !== orderId));
+            } else {
+                fetchOrders(false);
+            }
         } catch (err) {
             console.error(err);
             toast.error(err.message || 'Failed to receive order');
@@ -154,7 +158,7 @@ const PendingOrders = () => {
             await cancelPurchaseOrder(orderId);
             toast.success('Order cancelled');
             setCancelConfirm(null);
-            fetchOrders();
+            setOrders(prev => prev.filter(o => o.id !== orderId));
         } catch (err) {
             toast.error(err.message || 'Failed to cancel');
         }

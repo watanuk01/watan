@@ -28,6 +28,7 @@ import { db } from '../firebase';
 import { createBroadcastNotification } from './notificationService';
 import { logAuditEvent } from './auditService';
 import { buildRestaurantSyncPatch, overlayMasterPricing } from './priceSyncService';
+import { cachedQuery, invalidateCache } from '../utils/queryCache';
 
 // ─── COLLECTION ───
 const REST_INVENTORY = 'restaurant_inventory';
@@ -105,92 +106,108 @@ export const resolveRestaurantIds = async (restaurantId, restaurantName = '') =>
  * @param {string} [filters.search] — name search
  */
 export const getRestaurantInventory = async (restaurantId, filters = {}) => {
-    const candidateIds = await resolveRestaurantIds(restaurantId);
-    const queryIds = candidateIds.length > 0 ? candidateIds : [restaurantId];
-    let docs = [];
+    const cacheKey = `rest_inv:${restaurantId || 'all'}:${filters.item_type || ''}`;
+    let items = await cachedQuery(cacheKey, async () => {
+        const candidateIds = await resolveRestaurantIds(restaurantId);
+        const queryIds = candidateIds.length > 0 ? candidateIds : [restaurantId];
 
-    for (const rId of queryIds) {
-        try {
-            const constraints = [where('restaurant_id', '==', rId)];
-            if (filters.item_type) {
-                constraints.push(where('item_type', '==', filters.item_type));
-            }
-            const q = query(collection(db, REST_INVENTORY), ...constraints);
-            const snap = await getDocs(q);
+        const snaps = await Promise.all(
+            queryIds.map(rId => {
+                const constraints = [where('restaurant_id', '==', rId)];
+                if (filters.item_type) {
+                    constraints.push(where('item_type', '==', filters.item_type));
+                }
+                return getDocs(query(collection(db, REST_INVENTORY), ...constraints)).catch(e => {
+                    console.warn('Error querying restaurant_inventory for rId:', rId, e);
+                    return { docs: [] };
+                });
+            })
+        );
+
+        const seenIds = new Set();
+        const docs = [];
+        snaps.forEach(snap => {
             snap.docs.forEach(d => {
-                if (!docs.some(x => x.id === d.id)) {
+                if (!seenIds.has(d.id)) {
+                    seenIds.add(d.id);
                     docs.push(d);
                 }
             });
-        } catch (e) {
-            console.warn('Error querying restaurant_inventory for rId:', rId, e);
-        }
-    }
+        });
 
-    let items = docs.map(d => ({
-        id: d.id,
-        ...d.data(),
-        last_updated: d.data().last_updated?.toDate?.() || null,
-        last_delivery_date: d.data().last_delivery_date?.toDate?.() || null,
-    }));
+        let mapped = docs.map(d => ({
+            id: d.id,
+            ...d.data(),
+            last_updated: d.data().last_updated?.toDate?.() || null,
+            last_delivery_date: d.data().last_delivery_date?.toDate?.() || null,
+        }));
 
-    // Always enrich & sync live master prices, units, conversions, VAT, and category_name from CK items
-    if (items.length > 0) {
-        try {
-            const [catSnap, ckSnap] = await Promise.all([
-                getDocs(collection(db, CATEGORIES)),
-                getDocs(collection(db, ITEMS)),
-            ]);
-            const catMap = {};
-            catSnap.docs.forEach(d => { catMap[d.id] = d.data().name || ''; });
+        if (mapped.length > 0) {
+            try {
+                const [catList, ckList] = await Promise.all([
+                    cachedQuery('inv:categories:all', async () => {
+                        const s = await getDocs(collection(db, CATEGORIES));
+                        return s.docs.map(d => ({ id: d.id, ...d.data() }));
+                    }, { ttlMs: 120000 }),
+                    cachedQuery('inv:items:all', async () => {
+                        const s = await getDocs(collection(db, ITEMS));
+                        return s.docs.map(d => ({ id: d.id, ...d.data() }));
+                    }, { ttlMs: 45000 }),
+                ]);
+                const catMap = {};
+                catList.forEach(d => { catMap[d.id] = d.name || ''; });
 
-            const ckMapById = {};
-            const ckMapByNameType = {};
-            const ckMapByName = {};
-            ckSnap.docs.forEach(d => {
-                const data = { id: d.id, ...d.data() };
-                ckMapById[d.id] = data;
-                if (data.name) {
-                    const lowName = data.name.toLowerCase().trim();
-                    ckMapByNameType[`${lowName}::${(data.item_type || '').toLowerCase()}`] = data;
-                    if (!ckMapByName[lowName]) ckMapByName[lowName] = data;
-                }
-            });
-
-            const syncOps = [];
-            items = items.map(item => {
-                const lowName = (item.item_name || '').toLowerCase().trim();
-                const ckMaster = (item.item_id && ckMapById[item.item_id])
-                    || (lowName && ckMapByNameType[`${lowName}::${(item.item_type || '').toLowerCase()}`])
-                    || (lowName && ckMapByName[lowName])
-                    || null;
-                if (!ckMaster) return item;
-
-                const patch = buildRestaurantSyncPatch(item, ckMaster, catMap);
-                if (patch) {
-                    syncOps.push({ ref: doc(db, REST_INVENTORY, item.id), data: { ...patch, last_updated: serverTimestamp() } });
-                }
-                return overlayMasterPricing(item, ckMaster, catMap);
-            });
-
-            // Persist drifted fields in chunked batches so stored docs also match CK master
-            if (syncOps.length > 0) {
-                try {
-                    for (let i = 0; i < syncOps.length; i += 450) {
-                        const batch = writeBatch(db);
-                        syncOps.slice(i, i + 450).forEach(op => batch.update(op.ref, op.data));
-                        await batch.commit();
+                const ckMapById = {};
+                const ckMapByNameType = {};
+                const ckMapByName = {};
+                ckList.forEach(data => {
+                    ckMapById[data.id] = data;
+                    if (data.name) {
+                        const lowName = data.name.toLowerCase().trim();
+                        ckMapByNameType[`${lowName}::${(data.item_type || '').toLowerCase()}`] = data;
+                        if (!ckMapByName[lowName]) ckMapByName[lowName] = data;
                     }
-                } catch (syncErr) {
-                    console.warn('Background restaurant inventory price sync skipped:', syncErr.message || syncErr);
-                }
-            }
-        } catch (err) {
-            console.error('Failed to enrich restaurant inventory from CK master items:', err);
-        }
-    }
+                });
 
-    // Client-side search filter
+                const syncOps = [];
+                mapped = mapped.map(item => {
+                    const lowName = (item.item_name || '').toLowerCase().trim();
+                    const ckMaster = (item.item_id && ckMapById[item.item_id])
+                        || (lowName && ckMapByNameType[`${lowName}::${(item.item_type || '').toLowerCase()}`])
+                        || (lowName && ckMapByName[lowName])
+                        || null;
+                    if (!ckMaster) return item;
+
+                    const patch = buildRestaurantSyncPatch(item, ckMaster, catMap);
+                    if (patch) {
+                        syncOps.push({ ref: doc(db, REST_INVENTORY, item.id), data: { ...patch, last_updated: serverTimestamp() } });
+                    }
+                    return overlayMasterPricing(item, ckMaster, catMap);
+                });
+
+                // Persist drifted fields asynchronously in background without blocking screen render
+                if (syncOps.length > 0) {
+                    (async () => {
+                        try {
+                            for (let i = 0; i < syncOps.length; i += 450) {
+                                const batch = writeBatch(db);
+                                syncOps.slice(i, i + 450).forEach(op => batch.update(op.ref, op.data));
+                                await batch.commit();
+                            }
+                        } catch (syncErr) {
+                            console.warn('Background restaurant inventory price sync skipped:', syncErr.message || syncErr);
+                        }
+                    })();
+                }
+            } catch (err) {
+                console.error('Failed to enrich restaurant inventory from CK master items:', err);
+            }
+        }
+
+        mapped.sort((a, b) => (a.item_name || '').localeCompare(b.item_name || ''));
+        return mapped;
+    }, { ttlMs: 30000 });
+
     if (filters.search) {
         const q = filters.search.toLowerCase();
         items = items.filter(i =>
@@ -199,8 +216,6 @@ export const getRestaurantInventory = async (restaurantId, filters = {}) => {
         );
     }
 
-    // Sort alphabetically
-    items.sort((a, b) => (a.item_name || '').localeCompare(b.item_name || ''));
     return items;
 };
 
@@ -439,6 +454,7 @@ export const addStockFromDelivery = async (restaurantId, orderItems, orderNumber
     }
 
     await batch.commit();
+    invalidateCache('rest_inv', 'analytics');
     return results;
 };
 
@@ -468,6 +484,7 @@ export const adjustRestaurantStock = async (restaurantId, restInventoryDocId, ad
         current_stock: newStock,
         last_updated: serverTimestamp(),
     });
+    invalidateCache('rest_inv', 'analytics');
 
     await logAuditEvent({
         action: 'restaurant_stock_adjusted',

@@ -27,7 +27,8 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { logAuditEvent } from './auditService';
-import { propagateMasterItemUpdates } from './priceSyncService';
+import { propagateMasterItemUpdatesInBackground } from './priceSyncService';
+import { cachedQuery, invalidateCache } from '../utils/queryCache';
 
 // ─── COLLECTIONS ───
 const CATEGORIES = 'inventory_categories';
@@ -170,44 +171,33 @@ export const getItemTypeInfo = (type) => ITEM_TYPES.find(t => t.value === type) 
 // ═══════════════════════════════════════════
 
 export const getCategories = async (itemType = null) => {
-    let q;
-    if (itemType) {
-        // Use only where() — no orderBy to avoid composite index requirement
-        q = query(
-            collection(db, CATEGORIES),
-            where('item_type', '==', itemType)
-        );
-    } else {
-        q = query(collection(db, CATEGORIES));
-    }
-    const snap = await getDocs(q);
-    const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const unique = await cachedQuery('inv:categories:all', async () => {
+        const snap = await getDocs(collection(db, CATEGORIES));
+        const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
 
-    // Auto-deduplicate: keep first occurrence of each name per type, delete extras
-    const seen = new Map();
-    const duplicates = [];
-    const unique = [];
+        const seen = new Map();
+        const duplicates = [];
+        const deduped = [];
 
-    for (const cat of all) {
-        const key = `${cat.item_type}:${cat.name}`;
-        if (seen.has(key)) {
-            duplicates.push(cat);
-        } else {
-            seen.set(key, cat);
-            unique.push(cat);
+        for (const cat of all) {
+            const key = `${cat.item_type}:${cat.name}`;
+            if (seen.has(key)) {
+                duplicates.push(cat);
+            } else {
+                seen.set(key, cat);
+                deduped.push(cat);
+            }
         }
-    }
 
-    if (duplicates.length > 0) {
-        console.log(`Cleaning up ${duplicates.length} duplicate categories...`);
-        for (const dup of duplicates) {
-            await deleteDoc(doc(db, CATEGORIES, dup.id));
+        if (duplicates.length > 0) {
+            Promise.all(duplicates.map(dup => deleteDoc(doc(db, CATEGORIES, dup.id)))).catch(() => {});
         }
-    }
 
-    // Sort client-side by sort_order
-    unique.sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
-    return unique;
+        deduped.sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+        return deduped;
+    }, { ttlMs: 120000 });
+
+    return itemType ? unique.filter(c => c.item_type === itemType) : unique;
 };
 
 export const addCategory = async (data) => {
@@ -218,6 +208,7 @@ export const addCategory = async (data) => {
         enabled: data.enabled !== undefined ? Boolean(data.enabled) : true,
         created_at: serverTimestamp(),
     });
+    invalidateCache('inv');
     await logAuditEvent({
         action: 'category_created',
         category: 'inventory',
@@ -245,6 +236,7 @@ export const updateCategory = async (id, data) => {
         ...data,
         updated_at: serverTimestamp(),
     });
+    invalidateCache('inv');
 
     await logAuditEvent({
         action: 'category_updated',
@@ -380,31 +372,24 @@ const generateSKU = (itemType, name) => {
 };
 
 export const getItems = async (filters = {}) => {
-    let q = collection(db, ITEMS);
-    // Build only where() constraints — no orderBy to avoid composite index requirement
-    const constraints = [];
+    const allItems = await cachedQuery('inv:items:all', async () => {
+        const snap = await getDocs(collection(db, ITEMS));
+        const items = snap.docs.map(d => ({
+            id: d.id,
+            ...d.data(),
+            created_at: d.data().created_at?.toDate?.() || null,
+            updated_at: d.data().updated_at?.toDate?.() || null,
+        }));
+        items.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        return items;
+    }, { ttlMs: 45000 });
 
-    if (filters.item_type) {
-        constraints.push(where('item_type', '==', filters.item_type));
-    }
-    if (filters.category_id) {
-        constraints.push(where('category_id', '==', filters.category_id));
-    }
-    if (filters.status) {
-        constraints.push(where('status', '==', filters.status));
-    }
-
-    q = query(q, ...constraints);
-    const snap = await getDocs(q);
-    const items = snap.docs.map(d => ({
-        id: d.id,
-        ...d.data(),
-        created_at: d.data().created_at?.toDate?.() || null,
-        updated_at: d.data().updated_at?.toDate?.() || null,
-    }));
-    // Sort client-side by name
-    items.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-    return items;
+    return allItems.filter(item => {
+        if (filters.item_type && item.item_type !== filters.item_type) return false;
+        if (filters.category_id && item.category_id !== filters.category_id) return false;
+        if (filters.status && item.status !== filters.status) return false;
+        return true;
+    });
 };
 
 export const getItemById = async (id) => {
@@ -483,7 +468,8 @@ export const addItem = async (data) => {
     }
 
     const docRef = await addDoc(collection(db, ITEMS), itemData);
-    await logAuditEvent({
+    invalidateCache('inv', 'analytics');
+    logAuditEvent({
         action: 'item_created',
         category: 'inventory',
         module: 'inventory',
@@ -509,18 +495,28 @@ export const updateItem = async (id, data) => {
     // Clean undefined values
     Object.keys(updateData).forEach(k => updateData[k] === undefined && delete updateData[k]);
     await updateDoc(itemRef, updateData);
+    invalidateCache('inv', 'analytics');
 
-    // Propagate price/unit/conversion/name changes immediately across cooked recipes, restaurant inventory, and menus
+    // Only cascade across recipes/restaurants/menus when price/unit/conversion/name actually changed,
+    // and run it in the background so "Saving..." finishes immediately.
     const syncRelevantFields = ['cost_price', 'selling_price', 'vat_rate', 'vat_exempt', 'unit', 'base_unit', 'unit_conversion', 'name', 'category_name'];
-    if (syncRelevantFields.some(f => f in updateData)) {
-        try {
-            await propagateMasterItemUpdates(id);
-        } catch (syncErr) {
-            console.warn('Price propagation warning:', syncErr);
+    const didSyncFieldChange = syncRelevantFields.some(f => {
+        if (!(f in updateData)) return false;
+        const nextVal = updateData[f];
+        const prevVal = prev[f];
+        if (typeof nextVal === 'number' || typeof prevVal === 'number') {
+            return Math.abs((Number(nextVal) || 0) - (Number(prevVal) || 0)) > 0.0001;
         }
+        if (typeof nextVal === 'object' || typeof prevVal === 'object') {
+            return JSON.stringify(nextVal || null) !== JSON.stringify(prevVal || null);
+        }
+        return (nextVal ?? '') !== (prevVal ?? '');
+    });
+    if (didSyncFieldChange) {
+        propagateMasterItemUpdatesInBackground(id);
     }
 
-    await logAuditEvent({
+    logAuditEvent({
         action: 'item_updated',
         category: 'inventory',
         module: 'inventory',
@@ -595,6 +591,7 @@ export const deleteItem = async (id, options = {}) => {
     const itemSnap = await getDoc(doc(db, ITEMS, id));
     const itemName = itemSnap.exists() ? itemSnap.data().name : id;
     await deleteDoc(doc(db, ITEMS, id));
+    invalidateCache('inv', 'analytics');
     await logAuditEvent({
         action: 'item_deleted',
         category: 'inventory',
@@ -643,33 +640,39 @@ export const generateBatchNumber = (itemType) => {
     return `${prefix}-${dateStr}-${timePart}${rand}`;
 };
 
-export const getBatches = async (filters = {}) => {
-    let q = collection(db, BATCHES);
-    // Build only where() constraints — no orderBy to avoid composite index requirement
-    const constraints = [];
+export const getBatches = async (filters = {}, options = {}) => {
+    const key = `inv:batches:${filters.item_id || ''}:${filters.item_type || ''}:${filters.status || ''}`;
+    return cachedQuery(key, async () => {
+        let q = collection(db, BATCHES);
+        const constraints = [];
 
-    if (filters.item_id) {
-        constraints.push(where('item_id', '==', filters.item_id));
-    }
-    if (filters.item_type) {
-        constraints.push(where('item_type', '==', filters.item_type));
-    }
-    if (filters.status) {
-        constraints.push(where('status', '==', filters.status));
-    }
+        if (filters.item_id) {
+            constraints.push(where('item_id', '==', filters.item_id));
+        }
+        if (filters.item_type) {
+            constraints.push(where('item_type', '==', filters.item_type));
+        }
+        if (filters.status) {
+            constraints.push(where('status', '==', filters.status));
+        }
 
-    q = query(q, ...constraints);
-    const snap = await getDocs(q);
-    const batches = snap.docs.map(d => ({
-        id: d.id,
-        ...d.data(),
-        manufactured_date: d.data().manufactured_date?.toDate?.() || null,
-        expiry_date: d.data().expiry_date?.toDate?.() || null,
-        created_at: d.data().created_at?.toDate?.() || null,
-    }));
-    // Sort client-side by created_at descending
-    batches.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
-    return batches;
+        q = query(q, ...constraints);
+        const snap = await getDocs(q);
+        const batches = snap.docs.map(d => {
+            const data = d.data();
+            const rem = data.remaining_qty != null ? Number(data.remaining_qty) : Number(data.remaining_weight_kg ?? data.quantity ?? 0);
+            return {
+                id: d.id,
+                ...data,
+                remaining_qty: rem,
+                manufactured_date: data.manufactured_date?.toDate?.() || null,
+                expiry_date: data.expiry_date?.toDate?.() || null,
+                created_at: data.created_at?.toDate?.() || null,
+            };
+        });
+        batches.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+        return batches;
+    }, { ttlMs: 30000, force: Boolean(options.force) });
 };
 
 export const addBatch = async (data) => {
@@ -703,6 +706,7 @@ export const addBatch = async (data) => {
             updated_at: serverTimestamp(),
         });
     }
+    invalidateCache('inv', 'butcher', 'analytics');
 
     return { id: docRef.id, ...batchData };
 };
@@ -742,7 +746,7 @@ export const consumeBatch = async (batchId, quantity, itemId) => {
         if (!batchSnap.exists()) throw new Error('Batch not found');
 
         const batch = batchSnap.data();
-        const available = Number(batch.remaining_qty || 0);
+        const available = Number(batch.remaining_qty ?? batch.remaining_weight_kg ?? 0);
         if (qty > available + 0.001) {
             throw new Error(`Insufficient batch quantity. Available: ${available}`);
         }
@@ -755,6 +759,8 @@ export const consumeBatch = async (batchId, quantity, itemId) => {
         };
         if (newRemaining <= 0.0001) {
             updates.status = 'consumed';
+            updates.remaining_qty = 0;
+            updates.remaining_weight_kg = 0;
         }
 
         tx.update(batchRef, updates);
@@ -766,6 +772,7 @@ export const consumeBatch = async (batchId, quantity, itemId) => {
             });
         }
     });
+    invalidateCache('inv', 'butcher', 'analytics');
 };
 
 export const getNearExpiryBatches = async (daysThreshold = 7) => {
@@ -793,25 +800,44 @@ export const getNearExpiryBatches = async (daysThreshold = 7) => {
 // ═══════════════════════════════════════════
 
 export const adjustStock = async (itemId, quantity, reason, batchId = null) => {
+    const qty = Math.round(Number(quantity || 0) * 1000) / 1000;
     const itemRef = doc(db, ITEMS, itemId);
     const itemSnap = await getDoc(itemRef);
     const itemName = itemSnap.exists() ? (itemSnap.data()?.name || itemId) : itemId;
 
-    // Positive quantity = add stock, negative = remove
-    const updateFields = {
-        current_stock: increment(quantity),
-        updated_at: serverTimestamp(),
-    };
-    // Track sold stock when removing
-    if (quantity < 0) {
-        updateFields.total_sold = increment(Math.abs(quantity));
+    if (batchId && qty < 0) {
+        // Deduct from specific batch AND decrement item current_stock + track sold
+        await consumeBatch(batchId, Math.abs(qty), itemId);
+        await updateDoc(itemRef, {
+            total_sold: increment(Math.abs(qty)),
+            updated_at: serverTimestamp(),
+        });
+    } else if (qty < 0 && !batchId) {
+        // Always route negative adjustments through FIFO when active batches exist
+        const consumed = await deductStockFIFO(itemId, Math.abs(qty));
+        await updateDoc(itemRef, {
+            total_sold: increment(Math.abs(qty)),
+            updated_at: serverTimestamp(),
+        });
+        invalidateCache('inv', 'analytics');
+        await logAuditEvent({
+            action: 'stock_adjusted',
+            category: 'inventory',
+            module: 'inventory',
+            entity_type: 'inventory_item',
+            entity_id: itemId,
+            entity_label: itemName,
+            details: `Adjusted stock FIFO for "${itemName}" (${qty})${reason ? ` — ${reason}` : ''}`,
+            metadata: { quantity: qty, reason: reason || '', batches: consumed, item_name: itemName },
+        });
+        return;
+    } else {
+        await updateDoc(itemRef, {
+            current_stock: increment(qty),
+            updated_at: serverTimestamp(),
+        });
     }
-    await updateDoc(itemRef, updateFields);
-
-    // If removing from a specific batch
-    if (batchId && quantity < 0) {
-        await consumeBatch(batchId, Math.abs(quantity), null); // don't double-decrement item
-    }
+    invalidateCache('inv', 'analytics');
 
     await logAuditEvent({
         action: 'stock_adjusted',
@@ -820,8 +846,8 @@ export const adjustStock = async (itemId, quantity, reason, batchId = null) => {
         entity_type: 'inventory_item',
         entity_id: itemId,
         entity_label: itemName,
-        details: `Adjusted stock for "${itemName}" (${quantity >= 0 ? '+' : ''}${quantity})${reason ? ` — ${reason}` : ''}`,
-        metadata: { quantity, reason: reason || '', batch_id: batchId || null, item_name: itemName },
+        details: `Adjusted stock for "${itemName}" (${qty >= 0 ? '+' : ''}${qty})${reason ? ` — ${reason}` : ''}`,
+        metadata: { quantity: qty, reason: reason || '', batch_id: batchId || null, item_name: itemName },
     });
 };
 
@@ -860,12 +886,15 @@ export const adjustStockBatchAware = async (item, quantity, options = {}) => {
             const batchRef = doc(db, BATCHES, batchId);
             await updateDoc(batchRef, {
                 remaining_qty: increment(absQty),
+                remaining_weight_kg: increment(absQty),
+                status: 'available',
                 updated_at: serverTimestamp(),
             });
             await updateDoc(doc(db, ITEMS, item.id), {
                 current_stock: increment(absQty),
                 updated_at: serverTimestamp(),
             });
+            invalidateCache('inv', 'butcher', 'analytics');
         } else {
             // Create new batch (default)
             const defaultExpiryDays = item.default_expiry_days || (item.item_type === 'raw_meat' ? 3 : 2);
@@ -902,50 +931,79 @@ export const adjustStockBatchAware = async (item, quantity, options = {}) => {
     }
 };
 
+const getBatchTimestampMs = (b) => {
+    const raw = b.created_at || b.manufactured_date || b.received_at || null;
+    if (!raw) return 0;
+    if (raw instanceof Date) return raw.getTime();
+    if (raw?.toDate) return raw.toDate().getTime();
+    const t = new Date(raw).getTime();
+    return Number.isNaN(t) ? 0 : t;
+};
+
+const getBatchExpiryMs = (b) => {
+    const raw = b.expiry_date || null;
+    if (!raw) return Number.MAX_SAFE_INTEGER;
+    if (raw instanceof Date) return raw.getTime();
+    if (raw?.toDate) return raw.toDate().getTime();
+    const t = new Date(raw).getTime();
+    return Number.isNaN(t) ? Number.MAX_SAFE_INTEGER : t;
+};
+
+export const sortBatchesFIFO = (batches = []) =>
+    [...batches].sort((a, b) => {
+        const tDiff = getBatchTimestampMs(a) - getBatchTimestampMs(b);
+        if (tDiff !== 0) return tDiff;
+        const eDiff = getBatchExpiryMs(a) - getBatchExpiryMs(b);
+        if (eDiff !== 0) return eDiff;
+        return String(a.batch_number || '').localeCompare(String(b.batch_number || ''));
+    });
+
 /**
- * Deduct stock using FIFO (oldest batch first).
- * Handles consuming from multiple batches if needed.
+ * Deduct stock using strict FIFO (oldest active CK batch completed first before newer batches).
+ * Handles crossing from an old partial batch (e.g. 5 kg) into a newly added batch (e.g. 70 kg).
  *
  * @param {string} itemId
  * @param {number} quantity — positive number to deduct
  * @returns {Array} consumed batches info
  */
 export const deductStockFIFO = async (itemId, quantity) => {
-    const batches = await getBatches({ item_id: itemId, status: 'available' });
-    // Sort ascending by created_at (oldest first = FIFO)
-    batches.sort((a, b) => (a.created_at || 0) - (b.created_at || 0));
+    // Always bypass cache right before deducting so concurrent/recent deductions see live balances
+    const allAvailable = await getBatches({ item_id: itemId, status: 'available' }, { force: true });
+    const batches = sortBatchesFIFO(
+        allAvailable.filter(b =>
+            b.is_butcher_inventory !== true &&
+            b.is_waste !== true &&
+            Number(b.remaining_qty ?? b.remaining_weight_kg ?? 0) > 0.0001
+        )
+    );
 
-    let remaining = quantity;
+    let remaining = Math.round(Number(quantity || 0) * 1000) / 1000;
     const consumed = [];
 
     for (const batch of batches) {
-        if (remaining <= 0) break;
-        const deductQty = Math.min(remaining, batch.remaining_qty);
+        if (remaining <= 0.0001) break;
+        const batchAvail = Math.round(Number(batch.remaining_qty ?? batch.remaining_weight_kg ?? 0) * 1000) / 1000;
+        if (batchAvail <= 0.0001) continue;
+        const deductQty = Math.round(Math.min(remaining, batchAvail) * 1000) / 1000;
         await consumeBatch(batch.id, deductQty, itemId);
         consumed.push({
             batch_id: batch.id,
-            batch_number: batch.batch_number,
+            batch_number: batch.batch_number || batch.id,
             quantity_deducted: deductQty,
         });
-        remaining -= deductQty;
+        remaining = Math.round((remaining - deductQty) * 1000) / 1000;
     }
 
     if (remaining > 0.001) {
-        // No batches available to deduct from — directly update current_stock
-        // This handles items that were stocked without batch records (e.g. legacy data,
-        // grocery items classified as meat, or stock added via direct DB edits).
-        console.warn(`FIFO deduction short by ${remaining.toFixed(3)} for item ${itemId}. Falling back to direct stock decrement.`);
+        // Fallback if stock exceeded tracked batches (e.g. grocery without batches or legacy stock)
+        console.warn(`FIFO deduction short by ${remaining.toFixed(3)} for item ${itemId}. Adjusting current_stock directly.`);
         try {
             const itemRef = doc(db, ITEMS, itemId);
-            const itemSnap = await getDoc(itemRef);
-            if (itemSnap.exists()) {
-                const currentStock = Number(itemSnap.data().current_stock || 0);
-                const newStock = Math.max(0, Math.round((currentStock - remaining) * 100) / 100);
-                await updateDoc(itemRef, {
-                    current_stock: newStock,
-                    updated_at: serverTimestamp(),
-                });
-            }
+            await updateDoc(itemRef, {
+                current_stock: increment(-remaining),
+                updated_at: serverTimestamp(),
+            });
+            invalidateCache('inv', 'analytics');
         } catch (err) {
             console.error('Fallback direct stock decrement failed:', err);
         }
@@ -990,6 +1048,7 @@ export const toggleItemEnabled = async (itemId, enabled) => {
         enabled: Boolean(enabled),
         updated_at: serverTimestamp(),
     });
+    invalidateCache('inv', 'analytics');
     await logAuditEvent({
         action: 'item_status_changed',
         category: 'inventory',
@@ -1011,6 +1070,7 @@ export const toggleCategoryEnabled = async (categoryId, enabled) => {
     await updateDoc(ref, {
         enabled: Boolean(enabled),
     });
+    invalidateCache('inv');
     await logAuditEvent({
         action: 'category_status_changed',
         category: 'inventory',

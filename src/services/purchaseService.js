@@ -28,7 +28,8 @@ import { db } from '../firebase';
 import { addBatch, generateBatchNumber } from './inventoryService';
 import { addStockFromDelivery } from './restaurantInventoryService';
 import { logAuditEvent, getCurrentActor } from './auditService';
-import { propagateMasterItemUpdates } from './priceSyncService';
+import { propagateMasterItemUpdatesInBackground } from './priceSyncService';
+import { cachedQuery, invalidateCache } from '../utils/queryCache';
 
 // ─── COLLECTION ───
 const PURCHASE_ORDERS = 'purchase_orders';
@@ -128,32 +129,29 @@ export const createPurchaseOrder = async (data) => {
 // ═══════════════════════════════════════════
 
 export const getPurchaseOrders = async (filters = {}) => {
-    let constraints = [];
+    let orders = await cachedQuery('po:all', async () => {
+        const snap = await getDocs(collection(db, PURCHASE_ORDERS));
+        const list = snap.docs.map(d => {
+            const data = d.data();
+            return {
+                id: d.id,
+                ...data,
+                created_at: data.created_at?.toDate?.() || null,
+                updated_at: data.updated_at?.toDate?.() || null,
+                expected_delivery_date: data.expected_delivery_date?.toDate?.() || null,
+                received_at: data.received_at?.toDate?.() || null,
+            };
+        });
+        list.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+        return list;
+    }, { ttlMs: 45000 });
 
     if (filters.status) {
-        constraints.push(where('status', '==', filters.status));
+        orders = orders.filter(o => o.status === filters.status);
     }
-
     if (filters.vendor) {
-        constraints.push(where('vendor', '==', filters.vendor));
+        orders = orders.filter(o => o.vendor === filters.vendor);
     }
-
-    let q = query(collection(db, PURCHASE_ORDERS), ...constraints);
-    const snap = await getDocs(q);
-
-    let orders = snap.docs.map(d => {
-        const data = d.data();
-        return {
-            id: d.id,
-            ...data,
-            created_at: data.created_at?.toDate?.() || null,
-            updated_at: data.updated_at?.toDate?.() || null,
-            expected_delivery_date: data.expected_delivery_date?.toDate?.() || null,
-            received_at: data.received_at?.toDate?.() || null,
-        };
-    });
-
-    // Client-side date filter
     if (filters.dateFrom) {
         const from = new Date(filters.dateFrom);
         from.setHours(0, 0, 0, 0);
@@ -164,8 +162,6 @@ export const getPurchaseOrders = async (filters = {}) => {
         to.setHours(23, 59, 59, 999);
         orders = orders.filter(o => o.created_at && o.created_at <= to);
     }
-
-    // Client-side restaurant scoping filter
     if (filters.restaurant_id) {
         orders = orders.filter(o =>
             o.restaurant_id === filters.restaurant_id ||
@@ -173,9 +169,6 @@ export const getPurchaseOrders = async (filters = {}) => {
             (filters.restaurant_name && o.restaurant_name === filters.restaurant_name)
         );
     }
-
-    // Sort by created_at descending
-    orders.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
 
     return orders;
 };
@@ -284,17 +277,13 @@ export const receivePurchaseOrder = async (orderId, receivedItems, receivedBy = 
         }
     }
 
-    // Propagate CK cost updates after receiving a CK PO
+    // Propagate CK cost updates after receiving a CK PO (non-blocking)
     if (!orderData.restaurant_id) {
         const updatedCkIds = updatedItems
             .filter(i => (Number(i.received_quantity) || 0) > 0 && i.item_id)
             .map(i => i.item_id);
         if (updatedCkIds.length > 0) {
-            try {
-                await propagateMasterItemUpdates(updatedCkIds);
-            } catch (syncErr) {
-                console.warn('PO price propagation warning:', syncErr);
-            }
+            propagateMasterItemUpdatesInBackground(updatedCkIds);
         }
     }
 
@@ -467,17 +456,13 @@ export const updatePurchaseOrder = async (orderId, editData) => {
         }
     }
 
-    // Propagate CK cost changes across dependent inventory/menus when PO quantities/prices are edited
+    // Propagate CK cost changes across dependent inventory/menus in background
     if (!order.restaurant_id) {
         const touchedIds = newItems
             .filter(nl => nl.item_id && (wasReceived || (Number(nl.received_quantity) || 0) > 0))
             .map(nl => nl.item_id);
         if (touchedIds.length > 0) {
-            try {
-                await propagateMasterItemUpdates(touchedIds);
-            } catch (syncErr) {
-                console.warn('PO update price propagation warning:', syncErr);
-            }
+            propagateMasterItemUpdatesInBackground(touchedIds);
         }
     }
 
@@ -569,6 +554,7 @@ export const cancelPurchaseOrder = async (orderId, reason = '') => {
         status_changed_by: actor,
         updated_at: serverTimestamp(),
     });
+    invalidateCache('po', 'analytics');
 
     await logAuditEvent({
         action: 'purchase_status_changed',
@@ -588,44 +574,31 @@ export const cancelPurchaseOrder = async (orderId, reason = '') => {
 // HELPERS
 // ═══════════════════════════════════════════
 
-export const getUniqueVendors = async () => {
+export const getUniqueVendors = () => cachedQuery('po:vendors', async () => {
     const vendors = new Set();
 
-    try {
-        const poSnap = await getDocs(collection(db, PURCHASE_ORDERS));
-        poSnap.docs.forEach(d => {
-            const data = d.data();
-            const v = data.vendor || data.vendor_name || data.supplier;
-            if (v && typeof v === 'string' && v.trim()) vendors.add(v.trim());
-        });
-    } catch (e) { console.error('Error fetching PO vendors:', e); }
+    const [poList, itemSnap, vSnap] = await Promise.all([
+        getPurchaseOrders().catch(() => []),
+        getDocs(collection(db, 'inventory_items')).catch(() => ({ docs: [] })),
+        getDocs(collection(db, 'vendors')).catch(() => ({ docs: [] })),
+    ]);
 
-    try {
-        const itemSnap = await getDocs(collection(db, 'inventory_items'));
-        itemSnap.docs.forEach(d => {
-            const data = d.data();
-            const v = data.vendor || data.supplier || data.vendor_name;
-            if (v && typeof v === 'string' && v.trim()) vendors.add(v.trim());
-        });
-    } catch (e) { console.error('Error fetching item vendors:', e); }
+    poList.forEach(data => {
+        const v = data.vendor || data.vendor_name || data.supplier;
+        if (v && typeof v === 'string' && v.trim()) vendors.add(v.trim());
+    });
 
-    try {
-        const batchSnap = await getDocs(collection(db, 'inventory_batches'));
-        batchSnap.docs.forEach(d => {
-            const data = d.data();
-            const v = data.vendor || data.vendor_name || data.supplier;
-            if (v && typeof v === 'string' && v.trim()) vendors.add(v.trim());
-        });
-    } catch (e) { console.error('Error fetching batch vendors:', e); }
+    itemSnap.docs.forEach(d => {
+        const data = d.data();
+        const v = data.vendor || data.supplier || data.vendor_name;
+        if (v && typeof v === 'string' && v.trim()) vendors.add(v.trim());
+    });
 
-    try {
-        const vSnap = await getDocs(collection(db, 'vendors'));
-        vSnap.docs.forEach(d => {
-            const data = d.data();
-            const v = data.name || data.vendor_name || data.title;
-            if (v && typeof v === 'string' && v.trim()) vendors.add(v.trim());
-        });
-    } catch (e) { /* collection optional */ }
+    vSnap.docs.forEach(d => {
+        const data = d.data();
+        const v = data.name || data.vendor_name || data.title;
+        if (v && typeof v === 'string' && v.trim()) vendors.add(v.trim());
+    });
 
     return [...vendors].sort();
-};
+}, { ttlMs: 120000 });

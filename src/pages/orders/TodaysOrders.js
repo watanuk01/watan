@@ -100,39 +100,65 @@ const TodaysOrders = () => {
         processGridData(filteredData, invMap);
     }, [dateRange, customStartDate, customEndDate]);
 
-    // Real-time subscription to all orders
-    useEffect(() => {
-        setLoading(true);
-        let invMap = inventoryMap;
-
-        // Load inventory map once
-        const initInventory = async () => {
-            if (Object.keys(invMap).length === 0) {
-                try {
-                    const invItems = await getItems();
-                    const map = {};
-                    invItems.forEach(i => {
-                        if (i.name && i.category_name) map[i.name] = i.category_name;
-                    });
-                    setInventoryMap(map);
-                    invMap = map;
-                } catch (err) {
-                    console.error('Failed fetching inventory map', err);
+    // Compute minimum subscription window so Today/Yesterday/3d/7d only fetch recent ~7 days (~49 docs)
+    const subscriptionDateFromMs = useMemo(() => {
+        const d = new Date();
+        if (dateRange === '30days') {
+            d.setDate(d.getDate() - 31);
+        } else if (dateRange === 'custom') {
+            if (customStartDate) {
+                const cs = new Date(customStartDate);
+                if (!isNaN(cs.getTime())) {
+                    cs.setDate(cs.getDate() - 1);
+                    cs.setHours(0, 0, 0, 0);
+                    return cs.getTime();
                 }
             }
-        };
+            d.setDate(d.getDate() - 31);
+        } else if (dateRange === 'all') {
+            return null;
+        } else {
+            // today, yesterday, 3days, 7days all fit within 8 days
+            d.setDate(d.getDate() - 8);
+        }
+        d.setHours(0, 0, 0, 0);
+        return d.getTime();
+    }, [dateRange, customStartDate]);
 
-        let unsubscribe;
-        initInventory().then(() => {
-            unsubscribe = subscribeToOrders((orders) => {
-                allOrdersRef.current = orders;
-                applyFilters(orders, invMap);
-                setLoading(false);
-            });
-        });
+    const applyFiltersRef = React.useRef(applyFilters);
+    applyFiltersRef.current = applyFilters;
+    const inventoryMapRef = React.useRef(inventoryMap);
+    inventoryMapRef.current = inventoryMap;
+
+    // Fetch cached inventory map once on mount
+    useEffect(() => {
+        getItems()
+            .then(invItems => {
+                const map = {};
+                invItems.forEach(i => {
+                    if (i.name && i.category_name) map[i.name] = i.category_name;
+                });
+                setInventoryMap(map);
+                inventoryMapRef.current = map;
+                if (allOrdersRef.current.length > 0) {
+                    applyFiltersRef.current(allOrdersRef.current, map);
+                }
+            })
+            .catch(err => console.error('Failed fetching inventory map', err));
+    }, []);
+
+    // Real-time window-scoped subscription to orders (avoids downloading years of history on mount)
+    useEffect(() => {
+        setLoading(allOrdersRef.current.length === 0);
+        const subOpts = subscriptionDateFromMs ? { dateFrom: new Date(subscriptionDateFromMs) } : {};
+        const unsubscribe = subscribeToOrders((orders) => {
+            allOrdersRef.current = orders;
+            applyFiltersRef.current(orders, inventoryMapRef.current);
+            setLoading(false);
+        }, subOpts);
 
         return () => { if (unsubscribe) unsubscribe(); };
-    }, []); // Subscribe once on mount
+    }, [subscriptionDateFromMs]);
 
     // Re-apply filters when date range changes
     useEffect(() => {

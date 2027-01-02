@@ -23,9 +23,11 @@ import {
     getBatches,
     consumeBatch,
     addBatch,
+    sortBatchesFIFO,
 } from './inventoryService';
 import { logAuditEvent, getCurrentActor } from './auditService';
-import { propagateMasterItemUpdates } from './priceSyncService';
+import { propagateMasterItemUpdatesInBackground } from './priceSyncService';
+import { cachedQuery, invalidateCache } from '../utils/queryCache';
 
 const PRODUCTIONS = 'productions';
 const PROD_INVOICES = 'production_invoices';
@@ -179,13 +181,18 @@ export const checkIngredientAvailability = async (scaledIngredients) => {
         const fallbackItemCost = itemExists ? (Number(itemData.cost_price) || 0) : 0;
 
         if (ing.item_type === 'raw_meat') {
-            // ── Batch-tracked: sum remaining_qty from available batches ──
-            const batches = await getBatches({
+            // ── Batch-tracked: sum remaining_qty from live available CK batches (FIFO) ──
+            const allAvail = await getBatches({
                 item_id: ing.item_id,
                 status: 'available',
-            });
-            // Sort by created_at ascending (FIFO)
-            batches.sort((a, b) => (a.created_at || 0) - (b.created_at || 0));
+            }, { force: true });
+            const batches = sortBatchesFIFO(
+                allAvail.filter(b =>
+                    b.is_butcher_inventory !== true &&
+                    b.is_waste !== true &&
+                    Number(b.remaining_qty ?? b.remaining_weight_kg ?? 0) > 0.0001
+                )
+            );
 
             // Multi-tier cost resolution: batch -> parent cut -> PO -> item master
             const costedBatches = await Promise.all(batches.map(async batch => {
@@ -261,16 +268,24 @@ const deductIngredients = async (ingredientChecks) => {
             const consumedBatches = [];
             let ingredientCost = 0;
 
-            // Re-fetch fresh batches right before deduction
-            const batches = await getBatches({
+            // Re-fetch fresh live batches right before deduction
+            const allAvail = await getBatches({
                 item_id: ing.item_id,
                 status: 'available',
-            });
-            batches.sort((a, b) => (a.created_at || 0) - (b.created_at || 0));
+            }, { force: true });
+            const batches = sortBatchesFIFO(
+                allAvail.filter(b =>
+                    b.is_butcher_inventory !== true &&
+                    b.is_waste !== true &&
+                    Number(b.remaining_qty ?? b.remaining_weight_kg ?? 0) > 0.0001
+                )
+            );
 
             for (const batch of batches) {
-                if (remaining <= 0) break;
-                const deductQty = Math.min(remaining, batch.remaining_qty);
+                if (remaining <= 0.0001) break;
+                const avail = Math.round(Number(batch.remaining_qty ?? batch.remaining_weight_kg ?? 0) * 1000) / 1000;
+                if (avail <= 0.0001) continue;
+                const deductQty = Math.round(Math.min(remaining, avail) * 1000) / 1000;
 
                 await consumeBatch(batch.id, deductQty, ing.item_id);
 
@@ -297,7 +312,7 @@ const deductIngredients = async (ingredientChecks) => {
                     portion_cost: portionCost,
                 });
 
-                remaining -= deductQty;
+                remaining = Math.round((remaining - deductQty) * 1000) / 1000;
             }
 
             totalIngredientCost += ingredientCost;
@@ -444,6 +459,7 @@ export const startProduction = async ({
     };
 
     const docRef = await addDoc(collection(db, PRODUCTIONS), productionData);
+    invalidateCache('prod', 'inv', 'analytics');
     await logAuditEvent({
         action: 'production_started',
         category: 'production',
@@ -608,17 +624,13 @@ export const completeProduction = async (productionId, { actual_output, complete
         })),
     });
 
-    // Update CK master item's latest cost_price and cascade to restaurants & menu recipes
+    // Update CK master item's latest cost_price and cascade to restaurants & menu recipes in background
     if (production.item_id && producedCostPerUnit > 0) {
         await updateDoc(doc(db, ITEMS_COLLECTION, production.item_id), {
             cost_price: producedCostPerUnit,
             updated_at: serverTimestamp(),
         });
-        try {
-            await propagateMasterItemUpdates([production.item_id]);
-        } catch (syncErr) {
-            console.warn('Production price propagation warning:', syncErr);
-        }
+        propagateMasterItemUpdatesInBackground([production.item_id]);
     }
 
     // ── Generate invoice ──
@@ -679,6 +691,7 @@ export const completeProduction = async (productionId, { actual_output, complete
         completed_by: completed_by || '',
         updated_at: serverTimestamp(),
     });
+    invalidateCache('prod', 'inv', 'analytics');
 
     await logAuditEvent({
         action: 'production_status_changed',
@@ -727,6 +740,7 @@ export const cancelProduction = async (productionId, reason) => {
         cancelled_at: serverTimestamp(),
         updated_at: serverTimestamp(),
     });
+    invalidateCache('prod', 'inv', 'analytics');
 
     await logAuditEvent({
         action: 'production_status_changed',
@@ -743,36 +757,54 @@ export const cancelProduction = async (productionId, reason) => {
 };
 
 // ═══════════════════════════════════════════════════════
-//  GET PRODUCTIONS (with filters)
+//  GET PRODUCTIONS (with filters + Firestore pushdown)
 // ═══════════════════════════════════════════════════════
 export const getProductions = async (filters = {}) => {
-    let q = collection(db, PRODUCTIONS);
-    const constraints = [];
-
-    if (filters.status) constraints.push(where('status', '==', filters.status));
-    if (filters.item_id) constraints.push(where('item_id', '==', filters.item_id));
-    if (filters.chef_id) constraints.push(where('chef_id', '==', filters.chef_id));
-
-    q = query(q, ...constraints);
-    const snap = await getDocs(q);
-
-    let productions = snap.docs.map(d => {
-        const data = d.data();
-        return {
-            id: d.id,
-            ...data,
-            started_at: data.started_at?.toDate?.() || null,
-            completed_at: data.completed_at?.toDate?.() || null,
-            cancelled_at: data.cancelled_at?.toDate?.() || null,
-            created_at: data.created_at?.toDate?.() || null,
-        };
-    });
-
-    // Client-side date range filter
+    let fromBound = null;
     if (filters.dateFrom) {
-        const from = new Date(filters.dateFrom);
-        from.setHours(0, 0, 0, 0);
-        productions = productions.filter(p => p.created_at && p.created_at >= from);
+        fromBound = new Date(filters.dateFrom);
+        fromBound.setHours(0, 0, 0, 0);
+    }
+
+    // Push single-field filters to Firestore when possible so callers like InProgress
+    // fetch ~10 active docs instead of downloading thousands of historical productions.
+    let cacheKey = 'prod:list';
+    const constraints = [];
+    if (filters.status && !fromBound && !filters.item_id && !filters.chef_id) {
+        cacheKey = `prod:list:status:${filters.status}`;
+        constraints.push(where('status', '==', filters.status));
+    } else if (filters.item_id && !fromBound && !filters.status && !filters.chef_id) {
+        cacheKey = `prod:list:item:${filters.item_id}`;
+        constraints.push(where('item_id', '==', filters.item_id));
+    } else if (fromBound) {
+        cacheKey = `prod:list:from:${fromBound.getTime()}`;
+        constraints.push(where('created_at', '>=', Timestamp.fromDate(fromBound)));
+    }
+
+    let productions = await cachedQuery(cacheKey, async () => {
+        const q = constraints.length ? query(collection(db, PRODUCTIONS), ...constraints) : collection(db, PRODUCTIONS);
+        const snap = await getDocs(q);
+        const list = snap.docs.map(d => {
+            const data = d.data();
+            return {
+                id: d.id,
+                ...data,
+                started_at: data.started_at?.toDate?.() || null,
+                completed_at: data.completed_at?.toDate?.() || null,
+                cancelled_at: data.cancelled_at?.toDate?.() || null,
+                created_at: data.created_at?.toDate?.() || null,
+            };
+        });
+        list.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+        return list;
+    }, { ttlMs: 30000 });
+
+    if (filters.status) productions = productions.filter(p => p.status === filters.status);
+    if (filters.item_id) productions = productions.filter(p => p.item_id === filters.item_id);
+    if (filters.chef_id) productions = productions.filter(p => p.chef_id === filters.chef_id);
+
+    if (fromBound) {
+        productions = productions.filter(p => p.created_at && p.created_at >= fromBound);
     }
     if (filters.dateTo) {
         const to = new Date(filters.dateTo);
@@ -780,10 +812,7 @@ export const getProductions = async (filters = {}) => {
         productions = productions.filter(p => p.created_at && p.created_at <= to);
     }
 
-    // Sort by created_at descending
-    productions.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
-
-    // Self-heal and repair any productions with £0.00 raw meat costs
+    // Self-heal any recent productions with £0.00 raw meat costs (no-op for healthy rows)
     return await Promise.all(productions.map(repairProductionCost));
 };
 
@@ -1102,34 +1131,6 @@ export const getProductionById = async (id) => {
 //  GET PRODUCTION INVOICES
 // ═══════════════════════════════════════════════════════
 export const getProductionInvoices = async (filters = {}) => {
-    let q = collection(db, PROD_INVOICES);
-    const constraints = [];
-
-    if (filters.type) constraints.push(where('type', '==', filters.type));
-    if (filters.item_id) constraints.push(where('item_id', '==', filters.item_id));
-
-    q = query(q, ...constraints);
-    const snap = await getDocs(q);
-
-    let invoices = snap.docs.map(d => {
-        const data = d.data();
-        return {
-            id: d.id,
-            ...data,
-            production_date: data.production_date instanceof Timestamp
-                ? data.production_date.toDate()
-                : data.production_date instanceof Date
-                    ? data.production_date
-                    : data.production_date ? new Date(data.production_date) : null,
-            expiry_date: data.expiry_date instanceof Timestamp
-                ? data.expiry_date.toDate()
-                : data.expiry_date instanceof Date
-                    ? data.expiry_date
-                    : data.expiry_date ? new Date(data.expiry_date) : null,
-            created_at: data.created_at?.toDate?.() || null,
-        };
-    });
-
     const toLondonBound = (val, isEnd) => {
         if (!val) return null;
         if (val instanceof Date) {
@@ -1150,18 +1151,53 @@ export const getProductionInvoices = async (filters = {}) => {
         return d;
     };
 
+    const from = filters.dateFrom ? toLondonBound(filters.dateFrom, false) : null;
+    const cacheKey = from
+        ? `prod:invoices:from:${from.getTime()}`
+        : filters.item_id
+            ? `prod:invoices:item:${filters.item_id}`
+            : 'prod:invoices';
+
+    let invoices = await cachedQuery(cacheKey, async () => {
+        const q = from
+            ? query(collection(db, PROD_INVOICES), where('created_at', '>=', Timestamp.fromDate(new Date(from.getTime() - 2 * 86400000))))
+            : filters.item_id
+                ? query(collection(db, PROD_INVOICES), where('item_id', '==', filters.item_id))
+                : collection(db, PROD_INVOICES);
+        const snap = await getDocs(q);
+        const list = snap.docs.map(d => {
+            const data = d.data();
+            return {
+                id: d.id,
+                ...data,
+                production_date: data.production_date instanceof Timestamp
+                    ? data.production_date.toDate()
+                    : data.production_date instanceof Date
+                        ? data.production_date
+                        : data.production_date ? new Date(data.production_date) : null,
+                expiry_date: data.expiry_date instanceof Timestamp
+                    ? data.expiry_date.toDate()
+                    : data.expiry_date instanceof Date
+                        ? data.expiry_date
+                        : data.expiry_date ? new Date(data.expiry_date) : null,
+                created_at: data.created_at?.toDate?.() || null,
+            };
+        });
+        list.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+        return list;
+    }, { ttlMs: 45000 });
+
+    if (filters.type) invoices = invoices.filter(inv => inv.type === filters.type);
+    if (filters.item_id) invoices = invoices.filter(inv => inv.item_id === filters.item_id);
+
     // Date range filter
-    if (filters.dateFrom) {
-        const from = toLondonBound(filters.dateFrom, false);
-        if (from) invoices = invoices.filter(inv => inv.production_date && inv.production_date >= from);
+    if (from) {
+        invoices = invoices.filter(inv => inv.production_date && inv.production_date >= from);
     }
     if (filters.dateTo) {
         const to = toLondonBound(filters.dateTo, true);
         if (to) invoices = invoices.filter(inv => inv.production_date && inv.production_date <= to);
     }
-
-    // Sort newest first
-    invoices.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
 
     // Self-heal and repair any production invoices with £0.00 raw meat costs
     return await Promise.all(invoices.map(repairProductionInvoice));

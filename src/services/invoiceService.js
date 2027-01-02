@@ -32,6 +32,7 @@ import { db } from '../firebase';
 import { adjustStock } from './inventoryService';
 import { logAuditEvent, getCurrentActor } from './auditService';
 import { resolveRestaurantIds } from './restaurantInventoryService';
+import { cachedQuery, invalidateCache } from '../utils/queryCache';
 
 // Date boundary helper: parses YYYY-MM-DD safely in Europe/London day bounds
 // so UK evening timestamps (e.g. 22:03Z) are never cut off when viewed from other timezones.
@@ -83,7 +84,7 @@ const DEFAULT_SUPPLIER = {
  * Get the supplier (company) details from Firestore settings.
  * Falls back to defaults if not configured.
  */
-export const getSupplierDetails = async () => {
+export const getSupplierDetails = () => cachedQuery('invoices:supplier', async () => {
     try {
         const snap = await getDoc(doc(db, APP_SETTINGS, 'supplier'));
         if (snap.exists()) {
@@ -95,7 +96,7 @@ export const getSupplierDetails = async () => {
         console.error('Failed to load supplier settings:', err);
     }
     return DEFAULT_SUPPLIER;
-};
+}, { ttlMs: 300000 });
 
 /**
  * Save/update supplier details.
@@ -730,46 +731,49 @@ export const getConsolidatedData = async (restaurantId, dateFrom, dateTo) => {
  * @param {Object} filters — { type, restaurant_id, date_from, date_to, status }
  */
 export const getInvoices = async (filters = {}) => {
-    const constraints = [];
-    let aliasNormSet = null;
+    const parsedFrom = filters.date_from ? toFilterDate(filters.date_from, false) : null;
+    const bufferedFrom = parsedFrom ? new Date(parsedFrom.getTime() - 7 * 86400000) : null;
+    const cacheKey = bufferedFrom ? `invoices:from:${bufferedFrom.getTime()}` : 'invoices:all';
+
+    let invoices = await cachedQuery(cacheKey, async () => {
+        const q = bufferedFrom
+            ? query(collection(db, INVOICES), where('created_at', '>=', Timestamp.fromDate(bufferedFrom)))
+            : collection(db, INVOICES);
+        const snap = await getDocs(q);
+        const list = snap.docs.map(d => {
+            const data = d.data();
+            return {
+                id: d.id,
+                ...data,
+                invoice_date: convertTimestamp(data.invoice_date),
+                supply_date: convertTimestamp(data.supply_date),
+                date_from: convertTimestamp(data.date_from),
+                date_to: convertTimestamp(data.date_to),
+                created_at: convertTimestamp(data.created_at),
+                updated_at: convertTimestamp(data.updated_at),
+            };
+        });
+        list.sort((a, b) => (b.invoice_date || b.created_at || 0) - (a.invoice_date || a.created_at || 0));
+        return list;
+    }, { ttlMs: 45000 });
 
     if (filters.type) {
-        constraints.push(where('type', '==', filters.type));
+        invoices = invoices.filter(inv => inv.type === filters.type);
     }
+
     if (filters.restaurant_id || filters.restaurant_name) {
         const aliases = await resolveRestaurantIds(filters.restaurant_id, filters.restaurant_name || '');
         const cleanAliases = Array.from(new Set(
             aliases.flatMap(a => [String(a), String(a).trim()]).filter(Boolean)
         ));
-        aliasNormSet = new Set(cleanAliases.map(a => a.toLowerCase()));
-        if (cleanAliases.length > 0 && cleanAliases.length <= 10) {
-            constraints.push(where('customer.restaurant_id', 'in', cleanAliases));
+        const aliasNormSet = new Set(cleanAliases.map(a => a.toLowerCase()));
+        if (aliasNormSet.size > 0) {
+            invoices = invoices.filter(inv => {
+                const cid = String(inv.customer?.restaurant_id || '').trim().toLowerCase();
+                const cname = String(inv.customer?.restaurant_name || inv.customer?.name || '').trim().toLowerCase();
+                return aliasNormSet.has(cid) || aliasNormSet.has(cname);
+            });
         }
-    }
-
-    const q = query(collection(db, INVOICES), ...constraints);
-    const snap = await getDocs(q);
-
-    let invoices = snap.docs.map(d => {
-        const data = d.data();
-        return {
-            id: d.id,
-            ...data,
-            invoice_date: convertTimestamp(data.invoice_date),
-            supply_date: convertTimestamp(data.supply_date),
-            date_from: convertTimestamp(data.date_from),
-            date_to: convertTimestamp(data.date_to),
-            created_at: convertTimestamp(data.created_at),
-            updated_at: convertTimestamp(data.updated_at),
-        };
-    });
-
-    if (aliasNormSet && aliasNormSet.size > 0) {
-        invoices = invoices.filter(inv => {
-            const cid = String(inv.customer?.restaurant_id || '').trim().toLowerCase();
-            const cname = String(inv.customer?.restaurant_name || inv.customer?.name || '').trim().toLowerCase();
-            return aliasNormSet.has(cid) || aliasNormSet.has(cname);
-        });
     }
 
     // Client-side date filtering (Europe/London safe day bounds)
@@ -796,8 +800,6 @@ export const getInvoices = async (filters = {}) => {
         invoices = invoices.filter(inv => (inv.status || 'issued').toLowerCase() === targetStatus);
     }
 
-    // Sort newest first
-    invoices.sort((a, b) => (b.invoice_date || b.created_at || 0) - (a.invoice_date || a.created_at || 0));
     return invoices;
 };
 
@@ -840,6 +842,7 @@ export const updateInvoiceStatus = async (invoiceId, status) => {
                 status_changed_by: actor,
                 updated_at: serverTimestamp(),
             });
+            invalidateCache('invoices', 'analytics');
             await logAuditEvent({
                 action: 'invoice_status_changed',
                 category: 'invoices',

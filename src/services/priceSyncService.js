@@ -23,6 +23,7 @@ import {
     calcPortionCost,
     getConversionToMaster,
 } from './menuService';
+import { invalidateCache } from '../utils/queryCache';
 
 const CK_ITEMS = 'inventory_items';
 const REST_INVENTORY = 'restaurant_inventory';
@@ -348,10 +349,23 @@ export const propagateMasterItemUpdates = async (itemIds) => {
         ...Array.from(menuOpsMap.values()),
     ];
     await commitBatchOperations(allOps);
+    invalidateCache('inv', 'rest_inv', 'menus', 'analytics');
 
     return {
         cookedUpdated: ckOpsMap.size,
         restaurantUpdated: restOps.length,
         menusUpdated: menuOpsMap.size,
     };
+};
+
+/**
+ * Fire-and-forget wrapper for propagateMasterItemUpdates so Save / Receive / Complete
+ * buttons return to the user immediately instead of blocking on thousands of sync reads/writes.
+ */
+export const propagateMasterItemUpdatesInBackground = (itemIds) => {
+    const idList = (Array.isArray(itemIds) ? itemIds : [itemIds]).filter(Boolean);
+    if (idList.length === 0) return;
+    Promise.resolve()
+        .then(() => propagateMasterItemUpdates(idList))
+        .catch(err => console.warn('Background price propagation warning:', err));
 };

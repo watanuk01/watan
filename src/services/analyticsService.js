@@ -8,6 +8,7 @@
 
 import { collection, getDocs, query, where, Timestamp } from 'firebase/firestore';
 import { db } from '../firebase';
+import { cachedQuery, getCachedData, setCachedData, invalidateCache } from '../utils/queryCache';
 
 export const formatCurrency = (n) =>
     `£${Number(n || 0).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -58,28 +59,15 @@ export const getPresetDates = (presetId) => {
 };
 
 // ════════════════════════════════════════════════════════
-// CORE DATA FETCHERS (cached per session)
+// CORE DATA FETCHERS (cached + windowed per session)
 // ════════════════════════════════════════════════════════
-let _orderCache = null;
-let _wasteCache = null;
-let _invoiceCache = null;
-let _vendorCache = null;
-let _batchCache = null;
-let _inventoryItemsCache = null;
 let _restaurantListCache = null;
-let _productionCache = null;
-let _butcheringCache = null;
+const _windowInflight = new Map();
 
 export const clearCache = () => {
-    _orderCache = null;
-    _wasteCache = null;
-    _invoiceCache = null;
-    _vendorCache = null;
-    _batchCache = null;
-    _inventoryItemsCache = null;
     _restaurantListCache = null;
-    _productionCache = null;
-    _butcheringCache = null;
+    _windowInflight.clear();
+    invalidateCache('analytics');
 };
 
 export const resolveVendorName = (data) => {
@@ -565,27 +553,89 @@ export const fetchMeatFlowAnalytics = async (filters = {}) => {
     }
 };
 
-const getOrders = async () => {
-    if (_orderCache) return _orderCache;
-    const snap = await getDocs(collection(db, 'orders'));
-    _orderCache = snap.docs.map(d => {
-        const data = d.data();
-        const dateVal = data.created_at || data.createdAt || data.order_date || data.orderDate || data.date || data.timestamp || data.updated_at;
-        return {
-            id: d.id,
-            ...data,
-            created_at: toDate(dateVal),
-        };
-    });
-    return _orderCache;
+const ANALYTICS_TTL = 60 * 1000;
+
+/**
+ * Window-aware cached Firestore query.
+ * Reuses any fresh cached or in-flight result whose `fromMs` is older/wider
+ * than the requested `minDate`, and coalesces initial Dashboard mount callers
+ * onto at most an 8-day floor so Today/Yesterday metrics + all charts share ONE query.
+ */
+const cachedWindowedQuery = async (cacheKey, minDate, fetcherFn, ttlMs = ANALYTICS_TTL) => {
+    let fromMs = 0;
+    if (minDate) {
+        const floorMs = daysAgo(8).getTime();
+        fromMs = Math.min(startOfDay(minDate).getTime(), floorMs);
+    }
+
+    const cached = getCachedData(cacheKey, ttlMs);
+    if (cached && cached.fromMs <= fromMs) {
+        return cached.data;
+    }
+
+    const inflight = _windowInflight.get(cacheKey);
+    if (inflight && inflight.fromMs <= fromMs) {
+        return inflight.promise;
+    }
+
+    const effectiveDate = fromMs > 0 ? new Date(fromMs) : null;
+    const promise = (async () => {
+        try {
+            const data = await fetcherFn(effectiveDate);
+            const latest = getCachedData(cacheKey, ttlMs);
+            if (!latest || latest.fromMs >= fromMs) {
+                setCachedData(cacheKey, { fromMs, data });
+            }
+            return data;
+        } finally {
+            const cur = _windowInflight.get(cacheKey);
+            if (cur && cur.promise === promise) {
+                _windowInflight.delete(cacheKey);
+            }
+        }
+    })();
+
+    _windowInflight.set(cacheKey, { fromMs, promise });
+    return promise;
 };
 
-const getWaste = async () => {
-    if (_wasteCache) return _wasteCache;
-    const snap = await getDocs(collection(db, 'waste_events'));
-    _wasteCache = snap.docs.map(d => ({ id: d.id, ...d.data(), created_at: toDate(d.data().created_at) }));
-    return _wasteCache;
+const getWindowFromDate = (filters, extraDays = 2) => {
+    if (!filters?.dateFrom) return null;
+    const d = toDate(filters.dateFrom);
+    if (!d || isNaN(d.getTime())) return null;
+    return new Date(startOfDay(d).getTime() - extraDays * 86400000);
 };
+
+const mapOrderDocAnalytics = (d) => {
+    const data = d.data();
+    const dateVal = data.created_at || data.createdAt || data.order_date || data.orderDate || data.date || data.timestamp || data.updated_at;
+    return {
+        id: d.id,
+        ...data,
+        created_at: toDate(dateVal),
+    };
+};
+
+const getOrders = (minDate = null) => cachedWindowedQuery('analytics:orders:win', minDate, async (fromDate) => {
+    const q = fromDate
+        ? query(collection(db, 'orders'), where('created_at', '>=', Timestamp.fromDate(fromDate)))
+        : collection(db, 'orders');
+    const snap = await getDocs(q);
+    return snap.docs.map(mapOrderDocAnalytics);
+}, ANALYTICS_TTL);
+
+const getPendingDeliveryOrders = () => cachedQuery('analytics:orders:pending', async () => {
+    const snap = await getDocs(query(
+        collection(db, 'orders'),
+        where('status', 'in', ['ready_for_pickup', 'out_for_delivery'])
+    ));
+    return snap.docs.map(mapOrderDocAnalytics);
+}, { ttlMs: ANALYTICS_TTL });
+
+const getWaste = () => cachedQuery('analytics:waste', async () => {
+    const snap = await getDocs(collection(db, 'waste_events'));
+    return snap.docs.map(d => ({ id: d.id, ...d.data(), created_at: toDate(d.data().created_at) }));
+}, { ttlMs: ANALYTICS_TTL });
 
 const getEpos = async (filters = {}) => {
     try {
@@ -630,11 +680,10 @@ const getEpos = async (filters = {}) => {
     }
 };
 
-const getPurchaseOrders = async () => {
-    if (_vendorCache) return _vendorCache;
+const getPurchaseOrders = () => cachedQuery('analytics:po', async () => {
     const snap = await getDocs(collection(db, 'purchase_orders'));
 
-    _vendorCache = snap.docs.map(d => {
+    return snap.docs.map(d => {
         const data = d.data();
 
         // Try named fields first (snake_case and camelCase variants)
@@ -673,43 +722,50 @@ const getPurchaseOrders = async () => {
             created_at: toDate(dateVal),
         };
     });
-    return _vendorCache;
+}, { ttlMs: ANALYTICS_TTL });
+
+const mapBatchDocAnalytics = (d) => {
+    const data = d.data();
+    const dateVal = data.created_at || data.received_at || data.production_date || data.date || data.expiry_date;
+    return {
+        id: d.id,
+        ...data,
+        remaining_qty: data.remaining_qty != null ? Number(data.remaining_qty) : Number(data.remaining_weight_kg ?? data.quantity ?? 0),
+        created_at: toDate(dateVal),
+        expiry_date: toDate(data.expiry_date),
+    };
 };
 
-const getBatches = async () => {
-    if (_batchCache) return _batchCache;
+const getBatches = () => cachedQuery('analytics:batches', async () => {
     const snap = await getDocs(collection(db, 'inventory_batches'));
-    _batchCache = snap.docs.map(d => {
-        const data = d.data();
-        const dateVal = data.created_at || data.received_at || data.production_date || data.date || data.expiry_date;
-        return {
-            id: d.id,
-            ...data,
-            created_at: toDate(dateVal),
-            expiry_date: toDate(data.expiry_date),
-        };
-    });
-    return _batchCache;
-};
+    return snap.docs.map(mapBatchDocAnalytics);
+}, { ttlMs: ANALYTICS_TTL });
 
-const getInventoryItems = async () => {
-    if (_inventoryItemsCache) return _inventoryItemsCache;
+const getActiveBatches = () => cachedQuery('analytics:batches:active', async () => {
+    const snap = await getDocs(query(
+        collection(db, 'inventory_batches'),
+        where('status', 'in', ['available', 'active'])
+    ));
+    return snap.docs.map(mapBatchDocAnalytics);
+}, { ttlMs: ANALYTICS_TTL });
+
+const getInventoryItems = () => cachedQuery('analytics:items', async () => {
     const snap = await getDocs(query(collection(db, 'inventory_items'), where('status', '==', 'active')));
-    _inventoryItemsCache = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    return _inventoryItemsCache;
-};
+    return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+}, { ttlMs: ANALYTICS_TTL });
 
-const getProductions = async () => {
-    if (_productionCache) return _productionCache;
-    const snap = await getDocs(collection(db, 'productions'));
-    _productionCache = snap.docs.map(d => ({
+const getProductions = (minDate = null) => cachedWindowedQuery('analytics:productions:win', minDate, async (fromDate) => {
+    const q = fromDate
+        ? query(collection(db, 'productions'), where('created_at', '>=', Timestamp.fromDate(fromDate)))
+        : collection(db, 'productions');
+    const snap = await getDocs(q);
+    return snap.docs.map(d => ({
         id: d.id,
         ...d.data(),
         created_at: toDate(d.data().created_at),
         completed_at: toDate(d.data().completed_at),
     }));
-    return _productionCache;
-};
+}, ANALYTICS_TTL);
 
 // Helper to match a restaurant across UID, slug (watan_southall), and trimmed name aliases
 const slugNorm = (s) => String(s || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
@@ -766,10 +822,12 @@ const applyFilters = (rows, { dateFrom, dateTo, restaurantId, restaurantName } =
 // CK DASHBOARD METRICS
 // ════════════════════════════════════════════════════════
 
-const getInvoices = async () => {
-    if (_invoiceCache) return _invoiceCache;
-    const snap = await getDocs(collection(db, 'invoices'));
-    _invoiceCache = snap.docs.map(d => {
+const getInvoices = (minDate = null) => cachedWindowedQuery('analytics:invoices:win', minDate, async (fromDate) => {
+    const q = fromDate
+        ? query(collection(db, 'invoices'), where('created_at', '>=', Timestamp.fromDate(fromDate)))
+        : collection(db, 'invoices');
+    const snap = await getDocs(q);
+    return snap.docs.map(d => {
         const data = d.data();
         return {
             id: d.id,
@@ -778,22 +836,32 @@ const getInvoices = async () => {
             created_at: toDate(data.created_at),
         };
     });
-    return _invoiceCache;
-};
+}, ANALYTICS_TTL);
 
 export const fetchDashboardMetrics = async (filters = {}) => {
-    const [items, orders, waste, batches, invoices] = await Promise.all([
-        getInventoryItems(),
-        getOrders(),
-        getWaste(),
-        getBatches(),
-        getInvoices(),
-    ]);
-
     const todayStart = startOfDay();
     const weekStart = startOfWeek();
     const now = new Date();
     const in48h = new Date(now.getTime() + 48 * 3600 * 1000);
+
+    // Compute tightest window needed while preserving Today/Week stat cards accurately
+    let minDataDate = null;
+    if (filters.dateFrom) {
+        const df = startOfDay(toDate(filters.dateFrom));
+        const earliestStat = new Date(Math.min(df.getTime(), weekStart.getTime(), todayStart.getTime()));
+        minDataDate = new Date(earliestStat.getTime() - 2 * 86400000);
+    }
+    const invoiceMinDate = minDataDate ? new Date(minDataDate.getTime() - 5 * 86400000) : null;
+
+    const [items, orders, pendingOrderDocs, waste, activeBatches, invoices, allProductions] = await Promise.all([
+        getInventoryItems(),
+        getOrders(minDataDate),
+        getPendingDeliveryOrders(),
+        getWaste(),
+        getActiveBatches(),
+        getInvoices(invoiceMinDate),
+        getProductions(minDataDate),
+    ]);
 
     // Filter orders/waste by date range & restaurant
     const filteredOrders = applyFilters(orders, filters);
@@ -807,17 +875,26 @@ export const fetchDashboardMetrics = async (filters = {}) => {
     });
 
     // ─── Orders ───
-    let ordersInRange = 0, orderValueInRange = 0, pendingDeliveries = 0;
+    let ordersInRange = 0, orderValueInRange = 0;
     let ordersToday = 0, orderValueToday = 0;
     let ordersWeek = 0, orderValueWeek = 0;
+    const pendingDeliveryIds = new Set();
 
-    // Always compute today/week from unfiltered for the stat cards on the right
+    // Always compute today/week from unfiltered window; merge active deliveries across all dates
     orders.forEach(o => {
         const ca = o.created_at;
         if (ca >= todayStart) { ordersToday++; orderValueToday += o.total || 0; }
         if (ca >= weekStart) { ordersWeek++; orderValueWeek += o.total || 0; }
-        if (o.status === 'ready_for_pickup' || o.status === 'out_for_delivery') pendingDeliveries++;
+        if (o.status === 'ready_for_pickup' || o.status === 'out_for_delivery') {
+            pendingDeliveryIds.add(o.id);
+        }
     });
+    pendingOrderDocs.forEach(o => {
+        if (o.status === 'ready_for_pickup' || o.status === 'out_for_delivery') {
+            pendingDeliveryIds.add(o.id);
+        }
+    });
+    const pendingDeliveries = pendingDeliveryIds.size;
     filteredOrders.forEach(o => { ordersInRange++; orderValueInRange += o.total || 0; });
 
     // ─── Waste ───
@@ -830,9 +907,13 @@ export const fetchDashboardMetrics = async (filters = {}) => {
     });
     filteredWaste.forEach(w => { wasteInRange += w.total_value || w.estimated_value || 0; });
 
-    // ─── Near-expiry batches ───
-    const nearExpiryBatches = batches
-        .filter(b => b.status === 'active' && b.expiry_date && b.expiry_date > now && b.expiry_date <= in48h)
+    // ─── Near-expiry batches (available/active with remaining stock) ───
+    const nearExpiryBatches = activeBatches
+        .filter(b =>
+            (b.status === 'active' || b.status === 'available') &&
+            (b.remaining_qty == null || b.remaining_qty > 0) &&
+            b.expiry_date && b.expiry_date > now && b.expiry_date <= in48h
+        )
         .sort((a, b) => a.expiry_date - b.expiry_date)
         .slice(0, 8);
 
@@ -871,18 +952,7 @@ export const fetchDashboardMetrics = async (filters = {}) => {
     });
 
     // ─── Production Cost (CK-level, not restaurant-specific) ───
-    // Sum total_ingredient_cost from completed productions in the date range
-    const productionDocs = await getDocs(collection(db, 'productions'));
-    const allProductions = productionDocs.docs.map(d => {
-        const data = d.data();
-        return {
-            id: d.id,
-            ...data,
-            created_at: toDate(data.created_at),
-            completed_at: toDate(data.completed_at),
-        };
-    });
-
+    // Sum total_ingredient_cost from completed productions in the date range (from deduplicated cache)
     let productionCost = 0;
     let productionCount = 0;
     allProductions.forEach(p => {
@@ -940,7 +1010,7 @@ export const fetchInventoryByCategory = async () => {
 /** Daily order volume — respects date range + restaurant filters */
 export const fetchDailyOrderVolume = async (filters = {}) => {
     const { dateFrom = daysAgo(30), dateTo = endOfDay() } = filters;
-    const allOrders = await getOrders();
+    const allOrders = await getOrders(getWindowFromDate({ ...filters, dateFrom }, 2));
     const filtered = applyFilters(allOrders, filters);
 
     // Build day map between dateFrom → dateTo
@@ -974,7 +1044,7 @@ export const fetchDailyOrderVolume = async (filters = {}) => {
  */
 export const fetchItemDailyTrend = async (limit = 5, filters = {}) => {
     const { dateFrom = daysAgo(30), dateTo = endOfDay() } = filters;
-    const allOrders = await getOrders();
+    const allOrders = await getOrders(getWindowFromDate({ ...filters, dateFrom }, 2));
     const filtered = applyFilters(allOrders, filters);
 
     // Step 1: Find top N items by total quantity
@@ -1027,7 +1097,7 @@ export const fetchItemDailyTrend = async (limit = 5, filters = {}) => {
  * Always shows ALL restaurants (ignores restaurant filter) but returns the filtered one for highlighting.
  */
 export const fetchItemRestaurantMatrix = async (limit = 15, filters = {}) => {
-    const allOrders = await getOrders();
+    const allOrders = await getOrders(getWindowFromDate(filters, 2));
     // Only apply date filters (show all restaurants always)
     const { restaurantId, restaurantName, ...dateFilters } = filters;
     const filtered = applyFilters(allOrders, dateFilters);
@@ -1077,7 +1147,7 @@ export const fetchItemRestaurantMatrix = async (limit = 15, filters = {}) => {
 
 /** Top restaurants by total order value — respects date filters only */
 export const fetchTopRestaurants = async (limit = 5, filters = {}) => {
-    const allOrders = await getOrders();
+    const allOrders = await getOrders(getWindowFromDate(filters, 2));
     // Don't apply restaurant filter here (we're comparing across restaurants)
     const { restaurantId, restaurantName, ...dateFilters } = filters;
     const filtered = applyFilters(allOrders, dateFilters);
@@ -1111,14 +1181,13 @@ export const fetchWasteByCategory = async (filters = {}) => {
 // ════════════════════════════════════════════════════════
 
 export const fetchRestaurantComparison = async (filters = {}) => {
+    const { restaurantId, restaurantName, ...dateFilters } = filters;
     const [allOrders, allWaste, allEpos, restaurantList] = await Promise.all([
-        getOrders(),
+        getOrders(getWindowFromDate(dateFilters, 2)),
         getWaste(),
-        getEpos(),
+        getEpos(dateFilters),
         fetchRestaurantList(),
     ]);
-
-    const { restaurantId, restaurantName, ...dateFilters } = filters;
     const filteredOrders = applyFilters(allOrders, dateFilters);
     const filteredWaste = applyFilters(allWaste, dateFilters);
     const map = {};
@@ -1245,10 +1314,7 @@ export const fetchRestaurantComparison = async (filters = {}) => {
 
 /** Top N ordered items — respects filters, includes comparative previous period metrics */
 export const fetchTopOrderedItems = async (limit = 500, filters = {}) => {
-    const allOrders = await getOrders();
-    const currentFiltered = applyFilters(allOrders, filters);
-
-    // Calculate matching previous period filters
+    // Calculate matching previous period filters up-front so one windowed query covers both periods
     let prevFilters = { ...filters };
     if (filters.dateFrom && filters.dateTo) {
         const fromTs = filters.dateFrom.getTime();
@@ -1257,11 +1323,13 @@ export const fetchTopOrderedItems = async (limit = 500, filters = {}) => {
         prevFilters.dateFrom = new Date(fromTs - duration);
         prevFilters.dateTo = new Date(fromTs - 1);
     } else {
-        const now = new Date();
         prevFilters.dateFrom = daysAgo(60);
         prevFilters.dateTo = daysAgo(30);
     }
 
+    const minFrom = getWindowFromDate(prevFilters, 2);
+    const allOrders = await getOrders(minFrom);
+    const currentFiltered = applyFilters(allOrders, filters);
     const prevFiltered = applyFilters(allOrders, prevFilters);
 
     const map = {};
@@ -1573,68 +1641,53 @@ export const fetchRestaurantDirectory = async () => {
 };
 
 /**
- * Extracts unique restaurants across users, orders, waste, and EPOS.
- * Returns [{ id, name, restaurant_name, restaurant_id }]
+ * Lightweight restaurant names & IDs from `users` ONLY (for filter dropdowns — ~0.1s).
  */
-export const fetchRestaurantList = async () => {
+export const fetchRestaurantNames = async () => {
     if (_restaurantListCache) return _restaurantListCache;
-
-    try {
-        const restMap = new Map();
-
-        // 1. Users collection (instant query)
-        const usersSnap = await getDocs(collection(db, 'users'));
-        usersSnap.docs.forEach(d => {
-            const u = d.data();
-            const rName = u.restaurant_name || u.name;
-            if (rName && (u.role?.includes('restaurant') || u.restaurant_name || u.restaurant_id)) {
-                const key = rName.trim().toLowerCase();
-                restMap.set(key, {
-                    id: d.id,
-                    name: rName.trim(),
-                    restaurant_name: rName.trim(),
-                    restaurant_id: u.restaurant_id || d.id,
-                });
-            }
-        });
-
-        // 2. Invoices collection (lightweight query for restaurant names)
-        const invoicesSnap = await getDocs(collection(db, 'invoices'));
-        invoicesSnap.docs.forEach(d => {
-            const inv = d.data();
-            const rName = inv.restaurant_name || inv.vendor_name || inv.customer_name;
-            if (rName) {
-                const key = rName.trim().toLowerCase();
-                if (!restMap.has(key)) {
+    return cachedQuery('analytics:restaurantNames', async () => {
+        try {
+            const usersSnap = await getDocs(
+                query(collection(db, 'users'), where('role', 'in', ['restaurant_manager', 'restaurant_manager_non_managed']))
+            );
+            const restMap = new Map();
+            usersSnap.docs.forEach(d => {
+                const u = d.data();
+                const rName = u.restaurant_name || u.name;
+                if (rName) {
+                    const key = rName.trim().toLowerCase();
                     restMap.set(key, {
-                        id: inv.restaurant_id || d.id,
+                        id: d.id,
                         name: rName.trim(),
                         restaurant_name: rName.trim(),
-                        restaurant_id: inv.restaurant_id || d.id,
+                        restaurant_id: u.restaurant_id || d.id,
                     });
                 }
-            }
-        });
-
-        _restaurantListCache = Array.from(restMap.values())
-            .sort((a, b) => (a.restaurant_name || '').localeCompare(b.restaurant_name || ''));
-
-        return _restaurantListCache;
-    } catch (err) {
-        console.warn('fetchRestaurantList error, fallback to empty array:', err);
-        return [];
-    }
+            });
+            _restaurantListCache = Array.from(restMap.values())
+                .sort((a, b) => (a.restaurant_name || '').localeCompare(b.restaurant_name || ''));
+            return _restaurantListCache;
+        } catch (err) {
+            console.warn('fetchRestaurantNames error, fallback to empty array:', err);
+            return [];
+        }
+    }, { ttlMs: 5 * 60 * 1000 });
 };
+
+/**
+ * Extracts unique restaurants from users (fast cached query — avoids scanning thousands of invoices).
+ * Returns [{ id, name, restaurant_name, restaurant_id }]
+ */
+export const fetchRestaurantList = async () => fetchRestaurantNames();
 
 // ════════════════════════════════════════════════════════
 // BUTCHERING & YIELD ANALYTICS
 // ════════════════════════════════════════════════════════
 
-const getButcheringOrders = async () => {
-    if (_butcheringCache) return _butcheringCache;
+const getButcheringOrders = () => cachedQuery('analytics:butchering', async () => {
     try {
         const snap = await getDocs(collection(db, 'butchering_orders'));
-        _butcheringCache = snap.docs.map(d => {
+        return snap.docs.map(d => {
             const data = d.data();
             const inputKg = Number(data.input_weight_kg) || 0;
             const outputKg = Number(data.output_weight_kg) || 0;
@@ -1649,12 +1702,11 @@ const getButcheringOrders = async () => {
                 created_at: toDate(data.created_at || data.order_date || data.date),
             };
         });
-        return _butcheringCache;
     } catch (e) {
         console.error('Error fetching butchering orders:', e);
         return [];
     }
-};
+}, { ttlMs: ANALYTICS_TTL });
 
 export const fetchButcheringAnalytics = async (filters = {}) => {
     const allOrders = await getButcheringOrders();

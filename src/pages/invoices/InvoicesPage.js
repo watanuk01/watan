@@ -103,7 +103,11 @@ const InvoicesPage = () => {
     const [loading, setLoading] = useState(true);
     const [searchQuery, setSearchQuery] = useState('');
     const [typeFilter, setTypeFilter] = useState('all');
-    const [filters, setFilters] = useState({ restaurant_id: '', dateFrom: '', dateTo: '', status: '' });
+    const [filters, setFilters] = useState(() => {
+        const d = new Date();
+        d.setDate(d.getDate() - 30);
+        return { restaurant_id: '', dateFrom: d.toISOString().split('T')[0], dateTo: '', status: '' };
+    });
     const [viewInvoice, setViewInvoice] = useState(null);
     const [supplierDetails, setSupplierDetails] = useState(null);
     const [restaurants, setRestaurants] = useState([]);
@@ -155,13 +159,14 @@ const InvoicesPage = () => {
     useEffect(() => { getRestaurantUsers().then(setRestaurants); }, []);
 
     // ─── FETCH ALL INVOICES (All Invoices tab) ───
-    const fetchData = useCallback(async () => {
+    const fetchData = useCallback(async (showSkeleton = false) => {
         if (activeTab !== 'all') return;
-        setLoading(true);
+        if (showSkeleton) setLoading(true);
         try {
-            const [orderInvs, prodInvs] = await Promise.all([
+            const [orderInvs, prodInvs, sup] = await Promise.all([
                 getInvoices({ ...(filters.dateFrom && { date_from: filters.dateFrom }), ...(filters.dateTo && { date_to: filters.dateTo }), ...(filters.status && { status: filters.status }) }),
                 getProductionInvoices({ ...(filters.dateFrom && { dateFrom: filters.dateFrom }), ...(filters.dateTo && { dateTo: filters.dateTo }) }),
+                getSupplierDetails(),
             ]);
             setInvoices(orderInvs);
             setProductionInvoices(prodInvs.map(pi => ({
@@ -174,12 +179,11 @@ const InvoicesPage = () => {
                 total_vat: pi.vat_amount || 0,
                 subtotal: pi.total_ingredient_cost || 0,
             })));
-            const sup = await getSupplierDetails();
             setSupplierDetails(sup);
         } catch (err) { toast.error('Failed to load invoices'); console.error(err); }
         finally { setLoading(false); }
     }, [activeTab, filters]);
-    useEffect(() => { fetchData(); }, [fetchData]);
+    useEffect(() => { fetchData(invoices.length === 0 && productionInvoices.length === 0); }, [fetchData]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // ─── FETCH CONSOLIDATED DATA ───
     const fetchConsolidatedData = useCallback(async () => {

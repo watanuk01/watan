@@ -27,6 +27,7 @@ import { deductStockFIFO, adjustStock } from './inventoryService';
 import { generateOrderInvoice, getInvoiceById, updateInvoice } from './invoiceService';
 import { addStockFromDelivery, resolveRestaurantIds } from './restaurantInventoryService';
 import { logAuditEvent, getCurrentActor } from './auditService';
+import { cachedQuery, invalidateCache } from '../utils/queryCache';
 
 // ─── COLLECTION ───
 const ORDERS = 'orders';
@@ -194,45 +195,58 @@ const convertTimestamp = (ts) => {
  * @param {Object} filters — { status, restaurant_id, date_from, date_to }
  */
 export const getOrders = async (filters = {}) => {
-    const constraints = [];
-    let aliasNormSet = null;
+    let orders = await cachedQuery(
+        filters.date_from
+            ? `orders:from:${new Date(filters.date_from).toISOString().slice(0, 10)}`
+            : filters.status
+                ? `orders:status:${filters.status}`
+                : 'orders:all',
+        async () => {
+            const constraints = [];
+            if (filters.date_from) {
+                const df = new Date(filters.date_from);
+                df.setHours(0, 0, 0, 0);
+                constraints.push(where('created_at', '>=', Timestamp.fromDate(new Date(df.getTime() - 86400000))));
+            } else if (filters.status) {
+                constraints.push(where('status', '==', filters.status));
+            }
+            const q = constraints.length ? query(collection(db, ORDERS), ...constraints) : collection(db, ORDERS);
+            const snap = await getDocs(q);
+            const list = snap.docs.map(d => ({
+                id: d.id,
+                ...d.data(),
+                created_at: convertTimestamp(d.data().created_at),
+                updated_at: convertTimestamp(d.data().updated_at),
+                ready_at: convertTimestamp(d.data().ready_at),
+                assigned_at: convertTimestamp(d.data().assigned_at),
+                picked_up_at: convertTimestamp(d.data().picked_up_at),
+                dispatched_at: convertTimestamp(d.data().dispatched_at),
+                delivered_at: convertTimestamp(d.data().delivered_at),
+                cancelled_at: convertTimestamp(d.data().cancelled_at),
+            }));
+            list.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+            return list;
+        },
+        { ttlMs: 25000 }
+    );
 
     if (filters.status) {
-        constraints.push(where('status', '==', filters.status));
+        orders = orders.filter(o => o.status === filters.status);
     }
+
     if (filters.restaurant_id || filters.restaurant_name) {
         const aliases = await resolveRestaurantIds(filters.restaurant_id, filters.restaurant_name || '');
         const cleanAliases = Array.from(new Set(
             aliases.flatMap(a => [String(a), String(a).trim()]).filter(Boolean)
         ));
-        aliasNormSet = new Set(cleanAliases.map(a => a.toLowerCase()));
-        if (cleanAliases.length > 0 && cleanAliases.length <= 10) {
-            constraints.push(where('restaurant_id', 'in', cleanAliases));
+        const aliasNormSet = new Set(cleanAliases.map(a => a.toLowerCase()));
+        if (aliasNormSet.size > 0) {
+            orders = orders.filter(o => {
+                const rid = String(o.restaurant_id || '').trim().toLowerCase();
+                const rname = String(o.restaurant_name || '').trim().toLowerCase();
+                return aliasNormSet.has(rid) || aliasNormSet.has(rname);
+            });
         }
-    }
-
-    const q = query(collection(db, ORDERS), ...constraints);
-    const snap = await getDocs(q);
-
-    let orders = snap.docs.map(d => ({
-        id: d.id,
-        ...d.data(),
-        created_at: convertTimestamp(d.data().created_at),
-        updated_at: convertTimestamp(d.data().updated_at),
-        ready_at: convertTimestamp(d.data().ready_at),
-        assigned_at: convertTimestamp(d.data().assigned_at),
-        picked_up_at: convertTimestamp(d.data().picked_up_at),
-        dispatched_at: convertTimestamp(d.data().dispatched_at),
-        delivered_at: convertTimestamp(d.data().delivered_at),
-        cancelled_at: convertTimestamp(d.data().cancelled_at),
-    }));
-
-    if (aliasNormSet && aliasNormSet.size > 0) {
-        orders = orders.filter(o => {
-            const rid = String(o.restaurant_id || '').trim().toLowerCase();
-            const rname = String(o.restaurant_name || '').trim().toLowerCase();
-            return aliasNormSet.has(rid) || aliasNormSet.has(rname);
-        });
     }
 
     // Client-side date filtering
@@ -247,8 +261,6 @@ export const getOrders = async (filters = {}) => {
         orders = orders.filter(o => o.created_at && o.created_at <= to);
     }
 
-    // Sort newest first
-    orders.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
     return orders;
 };
 
@@ -303,15 +315,25 @@ const mapOrderDoc = (d) => ({
 });
 
 /**
- * Subscribe to all orders (admin/CK).
+ * Subscribe to orders (admin/CK) with optional Firestore scope (`dateFrom`, `status`, `statuses`)
+ * so views like Today's Orders & Delivery Pool don't download years of historical orders on mount.
  * @param {Function} callback  — receives sorted order array on each change
+ * @param {Object} [options]   — { dateFrom?: Date, status?: string, statuses?: string[] }
  * @returns {Function} unsubscribe
  */
-export const subscribeToOrders = (callback) => {
-    const q = query(
-        collection(db, ORDERS),
-        orderBy('created_at', 'desc')
-    );
+export const subscribeToOrders = (callback, options = {}) => {
+    const constraints = [];
+    if (options.status) {
+        constraints.push(where('status', '==', options.status));
+    } else if (Array.isArray(options.statuses) && options.statuses.length > 0 && options.statuses.length <= 10) {
+        constraints.push(where('status', 'in', options.statuses));
+    } else if (options.dateFrom instanceof Date && !isNaN(options.dateFrom.getTime())) {
+        constraints.push(where('created_at', '>=', Timestamp.fromDate(options.dateFrom)));
+    } else {
+        constraints.push(orderBy('created_at', 'desc'));
+    }
+
+    const q = query(collection(db, ORDERS), ...constraints);
     return onSnapshot(q, (snap) => {
         const orders = snap.docs.map(mapOrderDoc);
         orders.sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
@@ -436,32 +458,23 @@ export const markReadyForPickup = async (orderId) => {
     }
     const aggregatedItems = Array.from(itemsMap.values());
 
-    // Deduct stock from CK inventory for each item (FIFO)
+    // Deduct stock from CK inventory using FIFO batches (for any batched item, or direct decrement if unbatched)
     const batchAllocations = [];
     for (const item of aggregatedItems) {
         try {
-            if (item.item_type === 'grocery') {
-                // Grocery: simple stock deduction
-                await adjustStock(item.item_id, -item.quantity, `Order ${order.order_number}`);
-                batchAllocations.push({
-                    item_id: item.item_id,
-                    item_name: item.item_name,
-                    quantity: item.quantity,
-                    batches: [],
-                });
-            } else {
-                // Raw meat / Cooked meat: FIFO batch deduction
-                const consumed = await deductStockFIFO(item.item_id, item.quantity);
-                batchAllocations.push({
-                    item_id: item.item_id,
-                    item_name: item.item_name,
-                    quantity: item.quantity,
-                    batches: consumed,
-                });
-            }
+            const consumed = await deductStockFIFO(item.item_id, item.quantity);
+            await updateDoc(doc(db, 'inventory_items', item.item_id), {
+                total_sold: increment(item.quantity),
+                updated_at: serverTimestamp(),
+            }).catch(() => {});
+            batchAllocations.push({
+                item_id: item.item_id,
+                item_name: item.item_name,
+                quantity: item.quantity,
+                batches: consumed,
+            });
         } catch (err) {
             console.error(`Failed to deduct stock for ${item.item_name}:`, err);
-            // Continue processing other items
         }
     }
 
@@ -546,6 +559,7 @@ export const markReadyForPickup = async (orderId) => {
         ready_at: serverTimestamp(),
         updated_at: serverTimestamp(),
     });
+    invalidateCache('orders', 'inv', 'analytics');
 
     await logAuditEvent({
         action: 'order_status_changed',
@@ -600,6 +614,7 @@ export const assignDeliveryPartner = async (orderId, partnerId, partnerName) => 
         assigned_at: serverTimestamp(),
         updated_at: serverTimestamp(),
     });
+    invalidateCache('orders', 'analytics');
 
     await logAuditEvent({
         action: 'order_status_changed',
@@ -636,6 +651,7 @@ export const adminAssignDeliveryPartner = async (orderId, partnerId, partnerName
         admin_assigned: true,
         updated_at: serverTimestamp(),
     });
+    invalidateCache('orders', 'analytics');
 
     await logAuditEvent({
         action: 'order_status_changed',
@@ -840,6 +856,7 @@ export const completeDelivery = async (orderId, { managerName, signature, notes 
         delivered_at: serverTimestamp(),
         updated_at: serverTimestamp(),
     });
+    invalidateCache('orders', 'analytics');
 
     await logAuditEvent({
         action: 'order_status_changed',
@@ -888,6 +905,7 @@ export const cancelOrder = async (orderId, reason = '') => {
         cancelled_at: serverTimestamp(),
         updated_at: serverTimestamp(),
     });
+    invalidateCache('orders', 'analytics');
 
     await logAuditEvent({
         action: 'order_status_changed',

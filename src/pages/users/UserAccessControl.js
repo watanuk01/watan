@@ -384,7 +384,11 @@ const UserAccessControl = () => {
     const handleQuickToggleMaskRecipes = async (user) => {
         if (!user || user.role === 'super_admin') return;
         const nextVal = !user.mask_recipes;
-        setTogglingMaskId(user.id);
+        // Optimistic instant update in UI
+        setUsers(prev => prev.map(u => u.id === user.id ? { ...u, mask_recipes: nextVal } : u));
+        if (viewingUser?.id === user.id) {
+            setViewingUser(prev => prev ? { ...prev, mask_recipes: nextVal } : null);
+        }
         try {
             await setUserMaskRecipes(user.id, nextVal);
             toast.success(
@@ -392,15 +396,13 @@ const UserAccessControl = () => {
                     ? `Recipes & ingredients masked for ${user.name}`
                     : `Recipes & ingredients visible for ${user.name}`
             );
-            await loadAllData();
-            if (viewingUser?.id === user.id) {
-                setViewingUser(prev => prev ? { ...prev, mask_recipes: nextVal } : null);
-            }
         } catch (err) {
+            setUsers(prev => prev.map(u => u.id === user.id ? { ...u, mask_recipes: !nextVal } : u));
+            if (viewingUser?.id === user.id) {
+                setViewingUser(prev => prev ? { ...prev, mask_recipes: !nextVal } : null);
+            }
             console.error('Mask toggle error:', err);
             toast.error('Failed to update recipe masking');
-        } finally {
-            setTogglingMaskId(null);
         }
     };
 
@@ -447,9 +449,14 @@ const UserAccessControl = () => {
             if (accessUser.role !== 'super_admin' && Boolean(accessUser.mask_recipes) !== Boolean(draftMaskRecipes)) {
                 await setUserMaskRecipes(accessUser.id, draftMaskRecipes);
             }
+            setUsers(prev => prev.map(u => u.id === accessUser.id ? {
+                ...u,
+                use_custom_access: useCustomAccess,
+                custom_permissions: draftUserPerms,
+                mask_recipes: accessUser.role !== 'super_admin' ? Boolean(draftMaskRecipes) : false,
+            } : u));
             toast.success(`Module access updated for ${accessUser.name}`);
             setAccessUser(null);
-            await loadAllData();
         } catch (err) {
             console.error('Failed to save user access:', err);
             toast.error('Failed to update user access');
@@ -459,30 +466,37 @@ const UserAccessControl = () => {
     };
 
     const handleToggleUserStatus = async (user) => {
+        const nextStatus = (user.status || 'active') === 'active' ? 'disabled' : 'active';
+        setUsers(prev => prev.map(u => u.id === user.id ? { ...u, status: nextStatus } : u));
         try {
-            if ((user.status || 'active') === 'active') {
+            if (nextStatus === 'disabled') {
                 await disableUser(user.id);
                 toast.success(`Disabled ${user.name}`);
             } else {
                 await enableUser(user.id);
                 toast.success(`Enabled ${user.name}`);
             }
-            await loadAllData();
         } catch (err) {
+            setUsers(prev => prev.map(u => u.id === user.id ? { ...u, status: user.status || 'active' } : u));
             toast.error('Failed to update user status');
         }
     };
 
     const handleQuickRoleChange = async (user, newRole) => {
         if (!newRole || newRole === user.role) return;
+        const prevRole = user.role;
+        setUsers(prev => prev.map(u => u.id === user.id ? { ...u, role: newRole } : u));
+        if (viewingUser?.id === user.id) {
+            setViewingUser(prev => prev ? { ...prev, role: newRole } : null);
+        }
         try {
             await updateUser(user.id, { role: newRole });
             toast.success(`Updated ${user.name}'s role to ${getRoleLabel(newRole)}`);
-            await loadAllData();
-            if (viewingUser?.id === user.id) {
-                setViewingUser(prev => prev ? { ...prev, role: newRole } : null);
-            }
         } catch (err) {
+            setUsers(prev => prev.map(u => u.id === user.id ? { ...u, role: prevRole } : u));
+            if (viewingUser?.id === user.id) {
+                setViewingUser(prev => prev ? { ...prev, role: prevRole } : null);
+            }
             toast.error('Failed to update user role');
         }
     };

@@ -27,6 +27,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { logAuditEvent } from './auditService';
+import { cachedQuery, invalidateCache } from '../utils/queryCache';
 
 // Firebase config for secondary app instance
 const firebaseConfig = {
@@ -78,6 +79,7 @@ export const createUser = async (userData) => {
         }
 
         await setDoc(userDocRef, profileData);
+        invalidateCache('users', 'analytics');
 
         await logAuditEvent({
             action: 'user_created',
@@ -104,7 +106,7 @@ export const createUser = async (userData) => {
 /**
  * Get all users from Firestore
  */
-export const getAllUsers = async () => {
+export const getAllUsers = () => cachedQuery('users:all', async () => {
     const usersRef = collection(db, 'users');
     const q = query(usersRef, orderBy('created_at', 'desc'));
     const snapshot = await getDocs(q);
@@ -112,12 +114,11 @@ export const getAllUsers = async () => {
     return snapshot.docs.map(doc => ({
         id: doc.id,
         ...doc.data(),
-        // Convert Firestore timestamps to JS dates
         created_at: doc.data().created_at?.toDate?.() || null,
         updated_at: doc.data().updated_at?.toDate?.() || null,
         last_login_at: doc.data().last_login_at?.toDate?.() || null,
     }));
-};
+}, { ttlMs: 60000 });
 
 /**
  * Get a single user by UID
@@ -152,6 +153,7 @@ export const updateUser = async (uid, updates) => {
     });
 
     await updateDoc(userRef, updateData);
+    invalidateCache('users', 'analytics');
 
     const statusChanged = updates.status && updates.status !== prevData.status;
     const roleChanged = updates.role && updates.role !== prevData.role;
@@ -197,6 +199,7 @@ export const disableUser = async (uid) => {
         status_changed_at: serverTimestamp(),
         updated_at: serverTimestamp(),
     });
+    invalidateCache('users');
 
     await logAuditEvent({
         action: 'user_disabled',
@@ -222,6 +225,7 @@ export const enableUser = async (uid) => {
         status_changed_at: serverTimestamp(),
         updated_at: serverTimestamp(),
     });
+    invalidateCache('users');
 
     await logAuditEvent({
         action: 'user_enabled',
@@ -247,6 +251,7 @@ export const setUserMaskRecipes = async (uid, maskRecipes) => {
         mask_recipes: nextVal,
         updated_at: serverTimestamp(),
     });
+    invalidateCache('users');
 
     await logAuditEvent({
         action: 'user_recipe_mask_updated',
@@ -274,6 +279,7 @@ export const deleteUserDoc = async (uid) => {
     const prevData = prevSnap.exists() ? prevSnap.data() : {};
 
     await deleteDoc(userRef);
+    invalidateCache('users', 'analytics');
 
     await logAuditEvent({
         action: 'user_deleted',

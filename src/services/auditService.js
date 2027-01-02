@@ -90,8 +90,11 @@ export const logAuditEvent = async ({
             created_at_iso: new Date().toISOString(),
         };
 
-        const ref = await addDoc(collection(db, AUDIT_LOGS), entry);
-        return { id: ref.id, ...entry };
+        // Fire-and-forget audit write so interactive UI buttons update instantaneously
+        addDoc(collection(db, AUDIT_LOGS), entry).catch((err) => {
+            console.warn('Audit log write failed:', err);
+        });
+        return entry;
     } catch (err) {
         console.warn('Audit log write failed:', err);
         return null;

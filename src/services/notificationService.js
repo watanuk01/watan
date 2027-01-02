@@ -18,6 +18,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { logAuditEvent } from './auditService';
+import { cachedQuery, invalidateCache } from '../utils/queryCache';
 
 const NOTIFICATIONS = 'notifications';
 const FCM_TOKENS = 'user_fcm_tokens';
@@ -135,20 +136,22 @@ export const createBroadcastNotification = async (data, recipientIds) => {
 
 export const getNotifications = async (userId) => {
     if (!userId) return [];
-    const q = query(collection(db, NOTIFICATIONS), where('recipient_id', '==', userId));
-    const snap = await getDocs(q);
+    return cachedQuery(`notif:${userId}`, async () => {
+        const q = query(collection(db, NOTIFICATIONS), where('recipient_id', '==', userId));
+        const snap = await getDocs(q);
 
-    const notifs = snap.docs.map(d => ({
-        id: d.id,
-        ...d.data(),
-        created_at: d.data().created_at?.toDate?.() || null,
-    }));
+        const notifs = snap.docs.map(d => ({
+            id: d.id,
+            ...d.data(),
+            created_at: d.data().created_at?.toDate?.() || null,
+        }));
 
-    notifs.sort((a, b) => {
-        if (a.is_read !== b.is_read) return a.is_read ? 1 : -1;
-        return (b.created_at || 0) - (a.created_at || 0);
-    });
-    return notifs;
+        notifs.sort((a, b) => {
+            if (a.is_read !== b.is_read) return a.is_read ? 1 : -1;
+            return (b.created_at || 0) - (a.created_at || 0);
+        });
+        return notifs;
+    }, { ttlMs: 30000 });
 };
 
 // ═══════════════════════════════════════════
@@ -170,11 +173,15 @@ export const getUnreadCount = async (userId) => {
 // MARK AS READ / UNREAD
 // ═══════════════════════════════════════════
 
-export const markAsRead = async (notifId) =>
-    updateDoc(doc(db, NOTIFICATIONS, notifId), { is_read: true });
+export const markAsRead = async (notifId) => {
+    invalidateCache('notif');
+    return updateDoc(doc(db, NOTIFICATIONS, notifId), { is_read: true });
+};
 
-export const markAsUnread = async (notifId) =>
-    updateDoc(doc(db, NOTIFICATIONS, notifId), { is_read: false });
+export const markAsUnread = async (notifId) => {
+    invalidateCache('notif');
+    return updateDoc(doc(db, NOTIFICATIONS, notifId), { is_read: false });
+};
 
 export const markAllAsRead = async (userId) => {
     const q = query(
